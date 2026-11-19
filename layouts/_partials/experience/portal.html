@@ -1,20 +1,28 @@
-{{- $portrait := hugo.Data.hologram -}}
-{{- $cubeImages := slice -}}
-{{- range $portrait.faces -}}
-    {{- $cubeImages = $cubeImages | append (strings.TrimPrefix "/" . | relURL) -}}
-{{- end -}}
-<section class="hologram-portal" id="hologram-portal" aria-label="北天的个人网站，全息入场" hidden>
-    <img class="portal-blackhole" src="{{ strings.TrimPrefix "/" $portrait.blackhole | relURL }}" alt="" aria-hidden="true" decoding="async" loading="lazy">
-    <div class="hologram-portal__noise" aria-hidden="true"></div>
-    <canvas class="portal-audio-field" data-audio-field aria-hidden="true"></canvas>
-    <div class="portal-welcome"><span>WELCOME TO</span><h1>北天的博客</h1><p>让思绪，在星海中漫步。</p></div>
-    <div class="hologram-portal__field" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-    <div class="hologram-portal__orbits" aria-hidden="true"><i></i><i></i><i></i></div>
-    <div class="hologram-portal__scan" aria-hidden="true"></div>
-    <div class="hologram-portal__identity"><span class="hologram-portal__star" aria-hidden="true"></span><span>{{ .Site.Title }}</span></div>
-    <p class="hologram-portal__label">个人网站</p>
-    <canvas class="hologram-portal__canvas" data-cube-images="{{ $cubeImages | jsonify }}" data-portrait="{{ strings.TrimPrefix "/" $portrait.image | relURL }}" data-portrait-original="{{ strings.TrimPrefix "/" $portrait.original | relURL }}" data-portrait-prepared="{{ $portrait.prepared }}" data-portrait-aspect="{{ $portrait.aspect }}" aria-hidden="true"></canvas>
-    <div class="hologram-portal__baseline" aria-hidden="true"></div>
-    <div class="hologram-portal__beam" aria-hidden="true"></div>
-    <button class="hologram-portal__enter" type="button" data-portal-enter><span class="hologram-portal__enter-dot" aria-hidden="true"></span><span>向下滚动，进入我的世界</span><span aria-hidden="true">↓</span></button>
+<section class="hologram-portal" id="hologram-portal" aria-label="北天的个人网站" hidden>
+    <header class="portal-heading">
+        <div><h1>{{ .Site.Title }}<span>的博客</span></h1><p>让思绪，在星海中漫步。</p></div>
+        <button class="portal-enter" type="button" data-portal-enter>进入博客 <span aria-hidden="true">↘</span></button>
+    </header>
+    <div class="portal-darkroom" data-portrait>
+        <div class="portal-caption"><h2>像素暗房</h2>
+            <span class="portal-help"><span class="portal-mouse-help">移动擦除 · 拖动保留</span><span class="portal-touch-help">轻触点亮高清原图</span></span>
+            <button class="portal-reset" type="button" data-film-reset disabled>复原</button>
+        </div>
+        <div class="portal-film">
+            {{- range $i, $face := hugo.Data.hologram.faces }}
+            <button class="portal-frame" type="button" aria-label="擦除{{ index (slice "持鸟少年" "机甲少女" "飞霄") $i }}彩色像素层" data-frame>
+                <img src="{{ strings.TrimPrefix "/" $face | relURL }}" alt="" decoding="async" draggable="false" width="{{ index (slice 1024 852 1024) $i }}" height="{{ index (slice 1536 1846 1536) $i }}">
+                <canvas aria-hidden="true"></canvas>
+
+                <span class="frame-corner" aria-hidden="true"></span>
+            </button>
+            {{- end }}
+        </div>
+    </div>
+    {{- $track := index hugo.Data "space-walk-waveform" -}}
+    <div class="portal-sound" data-view="waveform">
+        <div class="portal-caption"><h2>粒子声轨</h2><span class="portal-sound__status" data-sound-status>曲目波形</span></div>
+        <canvas data-audio-field data-waveform="{{ $track.envelope | jsonify }}" aria-hidden="true"></canvas>
+        <div class="portal-scale" aria-hidden="true"><span class="sound-time">0:00</span><span class="sound-time">{{ div (int $track.duration) 60 }}:{{ printf "%02d" (mod $track.duration 60) }}</span><span class="sound-band">低频</span><span class="sound-band">中频</span><span class="sound-band">高频</span></div>
+    </div>
 </section>

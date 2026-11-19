@@ -1,0 +1,29 @@
+{{ $image := partial "helper/image" (dict "Image" .Params.image "Resources" .Resources "Context" .) }}
+{{- $palette := partial "helper/card-palette" . -}}
+<article class="{{ if $image }}has-image{{ end }}" data-transition-key="{{ .RelPermalink }}" data-motion-card style="--card-grad-a: {{ $palette.a }}; --card-grad-b: {{ $palette.b }};">
+    <a href="{{ .RelPermalink }}">
+        {{ if $image }}
+        <div class="article-image" data-transition-cover>
+            {{ partial "helper/thumbnail-image" (dict 
+                "Resource" $image.Resource
+                "Width" 250
+                "Height" 150
+                "Resize" .Site.Params.ImageProcessing.Thumbnail.Enabled
+                "Attributes" (dict
+                    "src" $image.Permalink
+                    "alt" (printf "Featured image of post %s" .Title)
+                    "loading" "lazy"
+                    "width" $image.Width
+                    "height" $image.Height
+                )
+            ) }}
+        </div>
+        {{ end }}
+
+        <div class="article-details">
+            <h2 class="article-title">
+                {{- .Title -}}
+            </h2>
+        </div>
+    </a>
+</article>

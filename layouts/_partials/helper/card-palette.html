@@ -1,0 +1,12 @@
+{{- $page := . -}}
+{{- $groups := slice (slice "#2563eb" "#60a5fa") (slice "#4f46e5" "#818cf8") (slice "#0284c7" "#38bdf8") (slice "#4338ca" "#6366f1") -}}
+{{- $seed := add (len $page.Title) (len $page.RelPermalink) -}}
+{{- $group := index $groups (mod $seed (len $groups)) -}}
+{{- $a := index $group 0 -}}
+{{- $b := index $group 1 -}}
+{{- $gradient := $page.Params.gradient -}}
+{{- if reflect.IsMap $gradient -}}
+    {{- with $gradient.a }}{{ $a = . }}{{ end -}}
+    {{- with $gradient.b }}{{ $b = . }}{{ end -}}
+{{- end -}}
+{{- return (dict "a" $a "b" $b) -}}

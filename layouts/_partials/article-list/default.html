@@ -1,4 +1,5 @@
 ﻿{{- $image := partial "helper/image" (dict "Image" .Params.image "Resources" .Resources "Context" .) -}}
-<article class="{{ if $image }}has-image{{ end }}"{{ with .Params.gradient }} style="--card-grad-a: {{ .a }}; --card-grad-b: {{ .b }};"{{ end }}>
+{{- $palette := partial "helper/card-palette" . -}}
+<article class="{{ if $image }}has-image{{ end }}" data-transition-key="{{ .RelPermalink }}" data-motion-card style="--card-grad-a: {{ $palette.a }}; --card-grad-b: {{ $palette.b }};">
     {{ partial "article/components/header" (dict "Page" . "IsList" true) }}
 </article>

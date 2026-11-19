@@ -1,5 +1,8 @@
 import { mountAudioField } from './audio-field';
 
+const silence = { bass: 0, mid: 0, treble: 0, level: 0, playing: false, beatAge: 1, strength: 0, spectrum: new Float32Array(48) };
+export type AudioSample = typeof silence;
+
 export function initSiteAudio() {
     const host = document.querySelector<HTMLElement>('[data-site-audio]');
     if (!host || host.dataset.ready === 'true') return;
@@ -8,13 +11,13 @@ export function initSiteAudio() {
     const play = host.querySelector<HTMLButtonElement>('[data-audio-play]')!;
     const volume = host.querySelector<HTMLInputElement>('[data-audio-volume]')!;
     const status = host.querySelector<HTMLElement>('[data-audio-status]')!;
-    const silence = { bass: 0, mid: 0, treble: 0, level: 0, playing: false };
-    const bands = { ...silence };
+    let lastSample = -1, bassFloor = 0, beatAt = -10;
+    let edges: number[] = [];
+    const bands = { ...silence, spectrum: new Float32Array(48) };
     let context: AudioContext | undefined, analyser: AnalyserNode | undefined;
     let data: Uint8Array<ArrayBuffer> | undefined, sampledAt: number | null = null;
     let dispose: (() => void) | undefined, energyFrame = 0, lastEnergy = 0;
     let waitingGesture = false, wantsPlay = true, starting = false, suspended = false, attempt = 0;
-    let clearEntryListeners: (() => void) | undefined;
     let lastPositionSave = 0;
 
     const restorePreference = () => {
@@ -24,6 +27,7 @@ export function initSiteAudio() {
             wantsPlay = saved?.playing !== false;
         } catch (_) { /* Storage may be disabled; this page still works. */ }
         audio.volume = Number(volume.value);
+        audio.muted = false;
     };
     const persistPreference = () => {
         try { localStorage.setItem('beitian-audio-v1', JSON.stringify({ volume: audio.volume, playing: wantsPlay })); } catch (_) {}
@@ -44,11 +48,11 @@ export function initSiteAudio() {
         play.setAttribute('aria-label', active ? '暂停背景音乐' : '播放背景音乐');
         play.setAttribute('aria-pressed', String(active));
         host.dataset.playing = String(active);
-        status.textContent = waitingGesture ? '点击页面启用声音' : active ? '太空漫步 · HOYO-MiX' : '太空漫步 · 已暂停';
+        status.textContent = waitingGesture ? '轻触任意位置开启声音' : active ? '太空漫步 · HOYO-MiX' : '太空漫步 · 已暂停';
     };
     // Share one FFT sample per frame. Events own a copy of that sample.
     const read = () => {
-        if (!analyser || !data || audio.paused || context?.state !== 'running' || suspended) return silence;
+        if (!analyser || !data || audio.muted || audio.volume === 0 || audio.paused || context?.state !== 'running' || suspended) return silence;
         const frameTime = document.timeline.currentTime as number | null;
         if (sampledAt !== frameTime || frameTime === null) {
             sampledAt = frameTime;
@@ -65,17 +69,36 @@ export function initSiteAudio() {
             bands.mid = mid / 61 / 255;
             bands.treble = treble / 170 / 255;
             bands.level = total / 159 / 255;
+            const now = audio.currentTime;
+            const dt = now - lastSample;
+            if (lastSample < 0 || dt < 0 || dt > 1) { bassFloor = bands.bass; beatAt = -10; }
+            const rise = bands.bass - bassFloor;
+            if (rise > .048 && now - beatAt > .18) {
+                beatAt = now;
+                bands.strength = Math.min(1, rise * 5.5);
+            }
+            bassFloor += rise * (1 - Math.exp(-Math.max(0, dt) * 4));
+            lastSample = now;
+            bands.beatAge = Math.max(0, now - beatAt);
+            for (let j = 0; j < bands.spectrum.length; j++) {
+                const start = edges[j], end = Math.max(start + 1, edges[j + 1]);
+                let peak = 0;
+                for (let k = start; k < end; k++) peak = Math.max(peak, data[k]);
+                bands.spectrum[j] = peak / 255;
+            }
             bands.playing = true;
         }
         return bands;
     };
+
     const publish = () => {
         energyFrame = 0;
         if (document.hidden || suspended || audio.paused) return;
         const now = performance.now();
         if (now - lastEnergy >= 80) {
             lastEnergy = now;
-            document.dispatchEvent(new CustomEvent('site:audio-energy', { detail: { ...read() } }));
+            const { bass, mid, treble, level, playing } = read();
+            document.dispatchEvent(new CustomEvent('site:audio-energy', { detail: { bass, mid, treble, level, playing } }));
         }
         energyFrame = requestAnimationFrame(publish);
     };
@@ -83,7 +106,7 @@ export function initSiteAudio() {
         if (!energyFrame && !document.hidden && !suspended && !audio.paused) energyFrame = requestAnimationFrame(publish);
     };
     const stopEnergy = () => {
-        cancelAnimationFrame(energyFrame); energyFrame = 0; sampledAt = null;
+        cancelAnimationFrame(energyFrame); energyFrame = 0; sampledAt = null; lastSample = -1; beatAt = -10;
         document.dispatchEvent(new CustomEvent('site:audio-energy', { detail: { ...silence } }));
     };
     const start = async () => {
@@ -95,7 +118,11 @@ export function initSiteAudio() {
                 if (context?.state === 'running' && !audio.paused) { waitingGesture = false; sync(); wakeEnergy(); }
             });
             analyser = context.createAnalyser();
-            analyser.fftSize = 1024; analyser.smoothingTimeConstant = .76;
+            analyser.fftSize = 1024; analyser.smoothingTimeConstant = .42;
+            analyser.maxDecibels = -18;
+            const binHz = context.sampleRate / analyser.fftSize;
+            edges = Array.from({ length: 49 }, (_, j) => Math.max(1, Math.min(analyser!.frequencyBinCount - 1,
+                Math.round(48 * (14000 / 48) ** (j / 48) / binHz))));
             context.createMediaElementSource(audio).connect(analyser);
             analyser.connect(context.destination);
             data = new Uint8Array(analyser.frequencyBinCount);
@@ -106,13 +133,26 @@ export function initSiteAudio() {
         starting = true;
         const currentAttempt = ++attempt;
         try {
-            await audio.play();
+            audio.muted = false;
+            try {
+                await audio.play();
+            } catch (error) {
+                if (!(error instanceof DOMException && error.name === 'NotAllowedError')) throw error;
+                // Browsers block audible autoplay, so begin muted and unmute on the first gesture.
+                audio.muted = true;
+                await audio.play();
+                if (currentAttempt !== attempt) return;
+                waitingGesture = true;
+                sync(); wakeEnergy();
+                return;
+            }
             if (currentAttempt !== attempt) return;
             if (!wantsPlay || suspended) { audio.pause(); return; }
             waitingGesture = context.state !== 'running';
             sync(); wakeEnergy();
         } catch (error) {
             if (currentAttempt !== attempt || !wantsPlay || suspended) return;
+            audio.muted = false;
             waitingGesture = error instanceof DOMException && error.name === 'NotAllowedError';
             sync();
             if (!waitingGesture) {
@@ -122,7 +162,6 @@ export function initSiteAudio() {
         } finally { if (currentAttempt === attempt) starting = false; }
     };
     play.addEventListener('click', () => {
-        clearEntryListeners?.();
         if (wantsPlay && (!audio.paused || starting) && !waitingGesture) {
             wantsPlay = false; waitingGesture = false; starting = false; ++attempt;
             audio.pause(); persistPosition(); sync();
@@ -133,10 +172,8 @@ export function initSiteAudio() {
         persistPreference();
     });
     const unlock = (event: Event) => {
-        const entryPending = Boolean(clearEntryListeners);
-        if ((!waitingGesture && !entryPending) || !wantsPlay || host.contains(event.target as Node)) return;
+        if (!waitingGesture || !wantsPlay || host.contains(event.target as Node)) return;
         if (event instanceof KeyboardEvent && !['Enter', ' '].includes(event.key)) return;
-        clearEntryListeners?.();
         void start();
     };
     document.addEventListener('pointerdown', unlock, { passive: true });
@@ -171,20 +208,5 @@ export function initSiteAudio() {
         if (wantsPlay) void start();
     });
     restorePreference(); restorePosition(); mount(); sync();
-    // Give the visible portrait first use of the connection. Explicit Play stays immediate.
-    const portrait = document.querySelector<HTMLElement>('[data-portrait]');
-    if (document.documentElement.dataset.portal === 'open' && portrait && !portrait.dataset.renderer) {
-        const begin = () => {
-            clearEntryListeners?.();
-            if (wantsPlay && audio.paused) void start();
-        };
-        const enteredContent = () => { if (document.documentElement.dataset.portal !== 'open') begin(); };
-        clearEntryListeners = () => {
-            clearEntryListeners = undefined;
-            document.removeEventListener('site:portrait-ready', begin);
-            document.removeEventListener('site:portal', enteredContent);
-        };
-        document.addEventListener('site:portrait-ready', begin, { once: true });
-        document.addEventListener('site:portal', enteredContent);
-    } else if (wantsPlay) void start();
+    if (wantsPlay) void start();
 }

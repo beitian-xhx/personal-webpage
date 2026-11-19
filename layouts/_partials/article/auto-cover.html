@@ -1,7 +1,6 @@
-{{- $page := . -}}
-{{- $groups := slice (slice "#2563eb" "#60a5fa") (slice "#4f46e5" "#818cf8") (slice "#0284c7" "#38bdf8") (slice "#4338ca" "#6366f1") -}}
-{{- $seed := add (len $page.Title) (len $page.RelPermalink) -}}
-{{- $g := index $groups (mod $seed (len $groups)) -}}
+﻿{{- $page := . -}}
+{{- $palette := partial "helper/card-palette" $page -}}
+{{- $g := slice $palette.a $palette.b -}}
 {{- $id := printf "ac-%s" (md5 $page.RelPermalink) | truncate 14 "" -}}
 {{- $cat := "" -}}
 {{- with $page.Params.categories }}{{ $cat = delimit . " / " | htmlEscape }}{{ end -}}

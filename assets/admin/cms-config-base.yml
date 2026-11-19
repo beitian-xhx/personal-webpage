@@ -44,6 +44,14 @@ collections:
       - { label: 描述, name: description, widget: text, required: false }
       - { label: 发布日期, name: date, widget: datetime, format: 'YYYY-MM-DDTHH:mm:ssZ', date_format: 'YYYY-MM-DD', time_format: 'HH:mm' }
       - { label: 封面图, name: image, widget: image, required: false, hint: 上传新图片或使用已有站点路径，如 /img/post-name/featured.png。 }
+      - label: 卡片渐变色
+        name: gradient
+        widget: object
+        required: false
+        hint: 可选。留空时按标题自动使用蓝色色组；只填一项时另一项沿用自动色组。
+        fields:
+          - { label: 起始色, name: a, widget: color, required: false }
+          - { label: 结束色, name: b, widget: color, required: false }
       - { label: 本页背景图（Hero）, name: heroImage, widget: image, required: false, hint: "可选。不填则使用站点默认背景图。" }
       - { label: 本页强调色, name: accentColor, widget: color, required: false, hint: "可选。与背景图协调的强调色，如 #34495e。" }
       - { label: 分类, name: categories, widget: select, multiple: true, options: __CATEGORY_OPTIONS__, required: false }

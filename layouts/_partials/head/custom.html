@@ -1,1 +1,2 @@
-{{- /* Add analytics, verification tags, or other site-specific head markup here. */ -}}
+{{- $motion := resources.Get "ts/page-transitions.ts" | js.Build (dict "minify" hugo.IsProduction) | fingerprint -}}
+<script src="{{ $motion.RelPermalink }}"></script>

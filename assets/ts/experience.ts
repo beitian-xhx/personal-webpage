@@ -1,4 +1,4 @@
-import { mountHologram } from "./hologram";
+import { mountPortraitFilm } from "./hologram";
 import { mountFluid } from "./fluid";
 import { glassDeparture, prepareGlassEntry, warmGlass, clearGlassBridge, type GlassEntry } from "./glass-transition";
 
@@ -9,9 +9,9 @@ export function initExperience() {
     const fine = matchMedia("(hover: hover) and (pointer: fine)");
     const nav = document.querySelector<HTMLElement>("[data-exp-nav]");
     const portal = document.querySelector<HTMLElement>(".hologram-portal");
-    const portrait = portal?.querySelector<HTMLCanvasElement>("canvas[data-portrait]");
+    const portrait = portal?.querySelector<HTMLElement>("[data-portrait]");
     const contentLayers = [...document.querySelectorAll<HTMLElement>(".main-container,.experience-nav")];
-    let portraitDispose: (() => void) | undefined, portalGeneration = 0;
+    let portraitDispose: (() => void) | undefined;
     let portraitRunning = false, portalScrollActive = false, portalScrollFrame = 0;
     let fluidDispose: (() => void) | undefined;
     let pageSuspended = document.hidden;
@@ -26,25 +26,13 @@ export function initExperience() {
         return t * t * (3 - 2 * t);
     };
     const stopPortrait = () => {
-        ++portalGeneration; portraitRunning = false;
+        portraitRunning = false;
         portraitDispose?.(); portraitDispose = undefined;
     };
     const startPortrait = () => {
         if (!portrait || portraitRunning) return;
         portraitRunning = true;
-        const generation = ++portalGeneration;
-        void mountHologram(portrait, reduced.matches).then(dispose => {
-            if (generation !== portalGeneration || portal?.hidden) dispose?.();
-            else portraitDispose = dispose;
-            requestAnimationFrame(() => document.dispatchEvent(new Event("site:portrait-ready")));
-        }).catch(() => {
-            if (generation !== portalGeneration || portal?.hidden) return;
-            portrait.dataset.renderer = "image-fallback";
-            portrait.style.background = `url("${portrait.dataset.portraitOriginal || portrait.dataset.portrait}") center/auto 80% no-repeat`;
-            portrait.style.imageRendering = "pixelated";
-            portrait.style.filter = "grayscale(1)";
-            document.dispatchEvent(new Event("site:portrait-ready"));
-        });
+        portraitDispose = mountPortraitFilm(portrait);
     };
     // Keep the intro's document height after exit, so scrolling back can restore it.
     const paintPortalScroll = () => {
@@ -75,7 +63,7 @@ export function initExperience() {
         portal.dataset.complete = String(t >= 1);
         portal.setAttribute("aria-hidden", String(t >= 1));
         portal.inert = t >= 1;
-        if (portrait) portrait.dataset.exit = String(smooth(0, .80, t));
+
         portal.style.setProperty("--portal-fade", String(smooth(.05, 1, t)));
         portal.style.setProperty("--portal-progress", String(t));
         portal.style.setProperty("--portal-blue", String(smooth(.05, .85, t)));
