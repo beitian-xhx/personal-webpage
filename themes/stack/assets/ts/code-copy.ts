@@ -27,9 +27,11 @@ export function setupCodeCopy() {
             navigator.clipboard.writeText(codeBlock.textContent)
                 .then(() => {
                     copyButton.textContent = copiedText;
+                    copyButton.dataset.copied = '';
 
                     setTimeout(() => {
                         copyButton.textContent = copyText;
+                        delete copyButton.dataset.copied;
                     }, 1000);
                 })
                 .catch(err => {
