@@ -5,6 +5,7 @@
     </header>
     <div class="portal-darkroom" data-portrait>
         <div class="portal-caption"><h2>像素暗房</h2>
+            <span class="portal-progress" data-film-progress aria-live="polite"></span>
             <span class="portal-help"><span class="portal-mouse-help">移动擦除 · 拖动保留</span><span class="portal-touch-help">轻触点亮高清原图</span></span>
             <button class="portal-reset" type="button" data-film-reset disabled>复原</button>
         </div>
@@ -13,7 +14,7 @@
             <button class="portal-frame" type="button" aria-label="擦除{{ index (slice "持鸟少年" "机甲少女" "飞霄") $i }}彩色像素层" data-frame>
                 <img src="{{ strings.TrimPrefix "/" $face | relURL }}" alt="" decoding="async" draggable="false" width="{{ index (slice 1024 852 1024) $i }}" height="{{ index (slice 1536 1846 1536) $i }}">
                 <canvas aria-hidden="true"></canvas>
-
+                <span class="frame-stamp" aria-hidden="true">{{ printf "%02d" (add $i 1) }}</span>
                 <span class="frame-corner" aria-hidden="true"></span>
             </button>
             {{- end }}

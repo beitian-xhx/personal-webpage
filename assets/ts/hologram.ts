@@ -2,16 +2,18 @@
 const columns = 88;
 const threshold = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
 const colourStep = 28;
+const DEVELOP_RATIO = 0.62;
 type Point = { x: number; y: number };
 type Plate = {
     button: HTMLButtonElement; canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D;
-    mosaic: ImageData; output: ImageData; painted: Uint8Array;
+    mosaic: ImageData; output: ImageData; painted: Uint8Array; paintedCount: number;
     hover?: Point; lastStroke?: Point; queued: number;
 };
 
 export function mountPortraitFilm(film: HTMLElement) {
     const buttons = [...film.querySelectorAll<HTMLButtonElement>("[data-frame]")];
     const reset = film.querySelector<HTMLButtonElement>("[data-film-reset]")!;
+    const progressEl = film.querySelector<HTMLElement>("[data-film-progress]");
     const controller = new AbortController();
     const options = { signal: controller.signal };
     const plates: Plate[] = [];
@@ -36,12 +38,45 @@ export function mountPortraitFilm(film: HTMLElement) {
     function schedule(p: Plate) {
         if (!p.queued) p.queued = requestAnimationFrame(() => render(p));
     }
-    function syncReset() {
-        reset.disabled = !plates.some(p => p.painted.some(Boolean));
+    function syncState() {
+        let anyPainted = false;
+        let developedCount = 0;
+        for (const p of plates) {
+            if (p.paintedCount > 0) anyPainted = true;
+            const developed = p.painted.length > 0 && p.paintedCount / p.painted.length >= DEVELOP_RATIO;
+            if (developed) {
+                p.button.dataset.developed = "true";
+                developedCount++;
+            } else {
+                delete p.button.dataset.developed;
+            }
+        }
+        reset.disabled = !anyPainted;
+        if (developedCount === 0) {
+            delete film.dataset.allDeveloped;
+            if (progressEl) {
+                progressEl.textContent = "";
+                delete progressEl.dataset.complete;
+            }
+        } else if (developedCount === plates.length && plates.length > 0) {
+            film.dataset.allDeveloped = "true";
+            if (progressEl) {
+                progressEl.textContent = `全部显影 · ${developedCount}/${plates.length}`;
+                progressEl.dataset.complete = "true";
+            }
+        } else {
+            delete film.dataset.allDeveloped;
+            if (progressEl) {
+                progressEl.textContent = `已显影 ${developedCount}/${plates.length}`;
+                delete progressEl.dataset.complete;
+            }
+        }
     }
     function toggle(p: Plate) {
-        p.painted.fill(p.painted.some(Boolean) ? 0 : 1);
-        syncReset(); schedule(p);
+        const fillValue = p.paintedCount > 0 ? 0 : 1;
+        p.painted.fill(fillValue);
+        p.paintedCount = fillValue ? p.painted.length : 0;
+        syncState(); schedule(p);
     }
     function pointer(p: Plate, e: PointerEvent) {
         if (e.pointerType === "touch") return;
@@ -63,9 +98,12 @@ export function mountPortraitFilm(film: HTMLElement) {
                 const cx = start.x + (point.x-start.x)*i/steps, cy = start.y + (point.y-start.y)*i/steps;
                 for (let y = Math.max(0, Math.floor(cy-8)); y < Math.min(rows, cy+8); y++)
                     for (let x = Math.max(0, Math.floor(cx-8)); x < Math.min(columns, cx+8); x++)
-                        if ((x+.5-cx)**2 + (y+.5-cy)**2 < 64) p.painted[y*columns+x] = 1;
+                        if ((x+.5-cx)**2 + (y+.5-cy)**2 < 64) {
+                            const idx = y * columns + x;
+                            if (!p.painted[idx]) { p.painted[idx] = 1; p.paintedCount++; }
+                        }
             }
-            p.lastStroke = point; reset.disabled = false;
+            p.lastStroke = point; syncState();
         }
         schedule(p);
     }
@@ -88,7 +126,7 @@ export function mountPortraitFilm(film: HTMLElement) {
             mosaic.data[j+3] = source[j+3];
         }
         const p: Plate = { button, canvas, ctx, mosaic, output: ctx.createImageData(columns,rows),
-            painted: new Uint8Array(columns*rows), queued: 0 };
+            painted: new Uint8Array(columns*rows), paintedCount: 0, queued: 0 };
         plates.push(p); render(p); button.dataset.ready = "true"; button.disabled = false;
         let lastPointer = "";
         button.addEventListener("pointerdown", e => {
@@ -104,8 +142,8 @@ export function mountPortraitFilm(film: HTMLElement) {
     window.addEventListener("pointercancel", release, options);
     window.addEventListener("blur", release, options);
     reset.addEventListener("click", () => {
-        plates.forEach(p => { p.painted.fill(0); p.hover = undefined; schedule(p); });
-        reset.disabled = true;
+        plates.forEach(p => { p.painted.fill(0); p.paintedCount = 0; p.hover = undefined; schedule(p); });
+        syncState();
     }, options);
     void Promise.allSettled(buttons.map(prepare)).then(() => {
         if (controller.signal.aborted) return;
@@ -113,7 +151,10 @@ export function mountPortraitFilm(film: HTMLElement) {
         document.dispatchEvent(new Event("site:portrait-ready"));
     });
     return () => {
-        controller.abort(); plates.forEach(p => { cancelAnimationFrame(p.queued); delete p.button.dataset.exposing; });
+        controller.abort();
+        plates.forEach(p => { cancelAnimationFrame(p.queued); delete p.button.dataset.exposing; delete p.button.dataset.developed; });
+        delete film.dataset.allDeveloped;
+        if (progressEl) { progressEl.textContent = ""; delete progressEl.dataset.complete; }
         reset.disabled = true;
     };
 }

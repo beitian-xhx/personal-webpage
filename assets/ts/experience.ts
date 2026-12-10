@@ -143,9 +143,15 @@ export function initExperience() {
         else observer.observe(element);
     });
     const filters = [...document.querySelectorAll<HTMLButtonElement>("[data-exp-filter]")];
+    const filterMenu = document.querySelector<HTMLDetailsElement>(".exp-filter-menu");
     const rows = [...document.querySelectorAll<HTMLAnchorElement>("[data-exp-row]")];
     const categoriesByRow = new Map(rows.map(row => [row, new Set((row.dataset.categories || "").split("|").filter(Boolean))]));
-    const countOutput = document.querySelector("[data-exp-count]");
+    const countOutput = document.querySelector<HTMLElement>("[data-exp-count]");
+    const filterAnimations = new Set<Animation>();
+    const cancelFilterAnimations = () => {
+        filterAnimations.forEach(anim => anim.cancel());
+        filterAnimations.clear();
+    };
     const prefetched = new Set<string>();
     const warmArticle = (link: HTMLAnchorElement) => {
         if (!reduced.matches) void warmGlass().catch(() => undefined);
@@ -159,15 +165,63 @@ export function initExperience() {
         link.addEventListener("touchstart", () => warmArticle(link), { once: true, passive: true });
     });
     filters.forEach(button => button.addEventListener("click", () => {
+        const menu = button.closest("details");
+        if (button.getAttribute("aria-pressed") === "true") {
+            if (menu) menu.open = false;
+            return;
+        }
         const filter = button.dataset.expFilter || "";
         filters.forEach(item => item.setAttribute("aria-pressed", String(item === button)));
-        let count = 0;
+        if (filterMenu) {
+            if (filter) filterMenu.dataset.hasFilter = "true";
+            else delete filterMenu.dataset.hasFilter;
+        }
+        cancelFilterAnimations();
+        const visibleRows: HTMLAnchorElement[] = [];
         rows.forEach(row => {
             row.hidden = Boolean(filter && !categoriesByRow.get(row)!.has(filter));
-            if (!row.hidden) { count++; if (reduced.matches) row.dataset.visible = "true"; else if (row.dataset.visible !== "true") observer.observe(row); }
+            if (!row.hidden) {
+                visibleRows.push(row);
+                if (reduced.matches) row.dataset.visible = "true";
+                else if (row.dataset.visible !== "true") observer.observe(row);
+            }
         });
-        if (countOutput) countOutput.textContent = String(count);
-        const menu = button.closest("details"); if (menu) menu.open = false;
+        if (!reduced.matches && "animate" in Element.prototype) {
+            visibleRows.slice(0, 8).forEach((row, index) => {
+                row.dataset.visible = "true";
+                try {
+                    const anim = row.animate(
+                        [
+                            { opacity: 0.28, translate: "0 10px" },
+                            { opacity: 1, translate: "0 0" },
+                        ],
+                        { duration: 240, delay: Math.min(index * 24, 150), easing: "cubic-bezier(.22, 1, .36, 1)", fill: "backwards" }
+                    );
+                    filterAnimations.add(anim);
+                    anim.finished.catch(() => undefined).then(() => filterAnimations.delete(anim));
+                } catch (_) {}
+            });
+        }
+        const count = visibleRows.length;
+        if (countOutput) {
+            const nextText = String(count);
+            const changed = countOutput.textContent !== nextText;
+            countOutput.textContent = nextText;
+            if (changed && !reduced.matches && "animate" in Element.prototype) {
+                try {
+                    const anim = countOutput.animate(
+                        [
+                            { opacity: 0.35, translate: "0 6px" },
+                            { opacity: 1, translate: "0 0" },
+                        ],
+                        { duration: 210, easing: "cubic-bezier(.22, 1, .36, 1)" }
+                    );
+                    filterAnimations.add(anim);
+                    anim.finished.catch(() => undefined).then(() => filterAnimations.delete(anim));
+                } catch (_) {}
+            }
+        }
+        if (menu) menu.open = false;
     }));
     const rowRafControls: Array<{ pause: () => void; resume: () => void }> = [];
     const floatingPreview=!document.body.classList.contains("experience-home-restored");
@@ -330,6 +384,7 @@ export function initExperience() {
     });
     const suspendMotion = () => {
         pageSuspended = true;
+        cancelFilterAnimations();
         rowRafControls.forEach(control => control.pause());
         cancelAnimationFrame(cursorFrame); cursorFrame = 0;
         cancelAnimationFrame(scrollFrame); scrollFrame = 0;
@@ -358,6 +413,7 @@ export function initExperience() {
     reduced.addEventListener("change", () => {
         initFluid(true); if (reduced.matches) reveals.forEach(element => element.dataset.visible = "true");
         if (reduced.matches) {
+            cancelFilterAnimations();
             rowRafControls.forEach(control => control.pause());
             cancelAnimationFrame(cursorFrame); cursorFrame = 0;
             cancelAnimationFrame(scrollFrame); scrollFrame = 0;

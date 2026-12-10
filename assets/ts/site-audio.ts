@@ -9,8 +9,11 @@ export function initSiteAudio() {
     host.dataset.ready = 'true';
     const audio = host.querySelector<HTMLAudioElement>('audio')!;
     const play = host.querySelector<HTMLButtonElement>('[data-audio-play]')!;
+    const expandBtn = host.querySelector<HTMLButtonElement>('[data-audio-expand]');
     const volume = host.querySelector<HTMLInputElement>('[data-audio-volume]')!;
     const status = host.querySelector<HTMLElement>('[data-audio-status]')!;
+    const root = document.documentElement;
+    const motion = matchMedia('(prefers-reduced-motion: reduce)');
     let lastSample = -1, bassFloor = 0, beatAt = -10;
     let edges: number[] = [];
     const bands = { ...silence, spectrum: new Float32Array(48) };
@@ -19,6 +22,7 @@ export function initSiteAudio() {
     let dispose: (() => void) | undefined, energyFrame = 0, lastEnergy = 0;
     let waitingGesture = false, wantsPlay = true, starting = false, suspended = false, attempt = 0;
     let lastPositionSave = 0;
+    let compactTimer = 0;
 
     const restorePreference = () => {
         try {
@@ -42,13 +46,62 @@ export function initSiteAudio() {
             if (Number.isFinite(position) && position > 0 && (!Number.isFinite(audio.duration) || position < audio.duration)) audio.currentTime = position;
         } catch (_) {}
     };
+    const clearVisualEnergy = () => {
+        for (let i = 0; i < 5; i++) host.style.removeProperty(`--eq-${i}`);
+        host.style.removeProperty('--audio-bass');
+        host.style.removeProperty('--audio-level');
+        root.style.removeProperty('--audio-bass');
+        root.style.removeProperty('--audio-level');
+    };
+    const paintVisualEnergy = (sample: AudioSample) => {
+        if (!sample.playing || motion.matches) {
+            clearVisualEnergy();
+            return;
+        }
+        const sp = sample.spectrum;
+        const bars = [
+            Math.max(sample.bass * 1.15, (sp[2] + sp[4]) * 0.55),
+            Math.max(sample.bass * 0.85, (sp[8] + sp[11]) * 0.6),
+            Math.max(sample.mid * 1.25, (sp[16] + sp[20]) * 0.6),
+            Math.max(sample.mid * 0.95, (sp[26] + sp[31]) * 0.65),
+            Math.max(sample.treble * 1.4, (sp[36] + sp[41]) * 0.7),
+        ];
+        for (let i = 0; i < 5; i++) {
+            const v = Math.max(0.16, Math.min(1, 0.16 + bars[i] * 0.92));
+            host.style.setProperty(`--eq-${i}`, v.toFixed(3));
+        }
+        const bassVal = Math.min(1, sample.bass * 1.35);
+        const levelVal = Math.min(1, sample.level * 1.35);
+        host.style.setProperty('--audio-bass', bassVal.toFixed(3));
+        host.style.setProperty('--audio-level', levelVal.toFixed(3));
+        root.style.setProperty('--audio-bass', bassVal.toFixed(3));
+        root.style.setProperty('--audio-level', levelVal.toFixed(3));
+    };
+    const syncCompact = () => {
+        const portalOpen = root.dataset.portal === 'open';
+        const portalEl = root.dataset.portalScroll === 'true' ? document.querySelector<HTMLElement>('.hologram-portal') : null;
+        const contentScrollY = Math.max(0, scrollY - (portalEl?.offsetHeight || 0));
+        const shouldCompact = !portalOpen && !waitingGesture && contentScrollY > 220;
+        if (shouldCompact) {
+            host.dataset.compact = 'true';
+            expandBtn?.removeAttribute('tabindex');
+        } else {
+            delete host.dataset.compact;
+            delete host.dataset.expanded;
+            window.clearTimeout(compactTimer);
+            expandBtn?.setAttribute('tabindex', '-1');
+        }
+    };
     const sync = () => {
         const active = !audio.paused && !waitingGesture;
         play.textContent = active ? 'Ⅱ' : '▶';
         play.setAttribute('aria-label', active ? '暂停背景音乐' : '播放背景音乐');
         play.setAttribute('aria-pressed', String(active));
         host.dataset.playing = String(active);
+        if (active) root.dataset.audioPlaying = 'true';
+        else delete root.dataset.audioPlaying;
         status.textContent = waitingGesture ? '轻触任意位置开启声音' : active ? '太空漫步 · HOYO-MiX' : '太空漫步 · 已暂停';
+        syncCompact();
     };
     // Share one FFT sample per frame. Events own a copy of that sample.
     const read = () => {
@@ -97,7 +150,9 @@ export function initSiteAudio() {
         const now = performance.now();
         if (now - lastEnergy >= 80) {
             lastEnergy = now;
-            const { bass, mid, treble, level, playing } = read();
+            const sample = read();
+            const { bass, mid, treble, level, playing } = sample;
+            paintVisualEnergy(sample);
             document.dispatchEvent(new CustomEvent('site:audio-energy', { detail: { bass, mid, treble, level, playing } }));
         }
         energyFrame = requestAnimationFrame(publish);
@@ -107,6 +162,7 @@ export function initSiteAudio() {
     };
     const stopEnergy = () => {
         cancelAnimationFrame(energyFrame); energyFrame = 0; sampledAt = null; lastSample = -1; beatAt = -10;
+        clearVisualEnergy();
         document.dispatchEvent(new CustomEvent('site:audio-energy', { detail: { ...silence } }));
     };
     const start = async () => {
@@ -194,11 +250,45 @@ export function initSiteAudio() {
         else wakeEnergy();
     });
     const canvas = document.querySelector<HTMLCanvasElement>('[data-audio-field]');
-    const motion = matchMedia('(prefers-reduced-motion: reduce)');
-    const mount = () => { dispose?.(); if (canvas) dispose = mountAudioField(canvas, read, motion.matches); };
+    const mount = () => {
+        dispose?.();
+        if (motion.matches) clearVisualEnergy();
+        if (canvas) dispose = mountAudioField(canvas, read, motion.matches);
+    };
     motion.addEventListener('change', mount);
+    expandBtn?.addEventListener('click', () => {
+        if (host.dataset.compact !== 'true') return;
+        const expanded = host.dataset.expanded === 'true';
+        window.clearTimeout(compactTimer);
+        if (expanded) {
+            delete host.dataset.expanded;
+        } else {
+            host.dataset.expanded = 'true';
+            compactTimer = window.setTimeout(() => {
+                if (!host.matches(':hover, :focus-within')) delete host.dataset.expanded;
+            }, 5000);
+        }
+    });
+    host.addEventListener('pointerleave', () => {
+        if (host.dataset.expanded === 'true') {
+            window.clearTimeout(compactTimer);
+            compactTimer = window.setTimeout(() => delete host.dataset.expanded, 1800);
+        }
+    });
+    let compactScrollFrame = 0;
+    const queueCompact = () => {
+        if (compactScrollFrame || document.hidden) return;
+        compactScrollFrame = requestAnimationFrame(() => {
+            compactScrollFrame = 0;
+            syncCompact();
+        });
+    };
+    window.addEventListener('scroll', queueCompact, { passive: true });
+    document.addEventListener('site:portal', syncCompact);
     window.addEventListener('pagehide', () => {
         persistPosition(); suspended = true; starting = false; ++attempt;
+        window.clearTimeout(compactTimer);
+        cancelAnimationFrame(compactScrollFrame); compactScrollFrame = 0;
         dispose?.(); dispose = undefined;
         stopEnergy(); audio.pause(); void context?.suspend();
     });

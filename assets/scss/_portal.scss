@@ -34,6 +34,15 @@
     h2 { display: flex; align-items: center; gap: 9px; flex: none; margin: 0; font-weight: 650; font-size: 14px; letter-spacing: .08em; color: var(--paper); }
     h2::before { content: ""; width: 6px; height: 6px; background: var(--amber); }
 }
+.portal-progress {
+    display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+    border: 1px solid #6b5736; border-radius: 2px;
+    font-family: ui-monospace, "Cascadia Code", monospace; font-size: 11px; letter-spacing: .08em;
+    color: var(--amber); background: rgba(255, 194, 106, .08);
+    transition: border-color .24s ease, background-color .24s ease;
+    &:empty { display: none; }
+    &[data-complete="true"] { border-color: var(--amber); background: rgba(255, 194, 106, .16); }
+}
 .portal-help { margin-left: auto; font-size: 12px; }
 .portal-touch-help { display: none; }
 .portal-reset { min-height: 30px; border: 0; padding: 0 4px; background: none; color: var(--amber); font-size: 12px; cursor: pointer; }
@@ -67,8 +76,35 @@
             transparent 210deg 270deg, #000 270deg 300deg, transparent 300deg);
     }
     &:hover, &:focus-visible { border-color: #a58f6a; }
+    &[data-developed="true"] {
+        border-color: #c79a55;
+        box-shadow: inset 0 0 0 1px rgba(255, 194, 106, .24);
+        .frame-corner { border-color: var(--amber); box-shadow: 2px 2px 10px rgba(255, 194, 106, .45); }
+        .frame-stamp { color: var(--amber); border-color: rgba(255, 194, 106, .42); background: rgba(18, 15, 10, .74); }
+        .frame-stamp::before { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+    }
 }
-.frame-corner { position: absolute; right: 10px; bottom: 10px; width: 10px; height: 10px; border-right: 1px solid #b8aa90; border-bottom: 1px solid #b8aa90; }
+.frame-stamp {
+    position: absolute; left: 10px; bottom: 9px; z-index: 2; pointer-events: none;
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px;
+    border: 1px solid rgba(184, 170, 144, .28); border-radius: 2px;
+    background: rgba(10, 10, 10, .58); color: #c7bfb0;
+    font-family: ui-monospace, "Cascadia Code", monospace; font-size: 10px; line-height: 1.2; letter-spacing: .12em;
+    transition: color .25s ease, border-color .25s ease, background-color .25s ease;
+    &::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #7a7365; transition: background-color .25s ease, box-shadow .25s ease; }
+}
+.frame-corner { position: absolute; right: 10px; bottom: 10px; width: 10px; height: 10px; border-right: 1px solid #b8aa90; border-bottom: 1px solid #b8aa90; transition: border-color .25s ease, box-shadow .25s ease; }
+.portal-darkroom[data-all-developed="true"] .portal-film {
+    border-block-color: rgba(255, 194, 106, .55);
+    &::before, &::after { background: repeating-linear-gradient(90deg, #b89152 0 7px, transparent 7px 22px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .portal-frame[data-developed="true"] { animation: portal-frame-developed 460ms cubic-bezier(.22, 1, .36, 1) 1; }
+}
+@keyframes portal-frame-developed {
+    0% { box-shadow: inset 0 0 0 1px rgba(255, 194, 106, .75), 0 0 0 0 rgba(255, 194, 106, .35); }
+    100% { box-shadow: inset 0 0 0 1px rgba(255, 194, 106, .24), 0 0 18px 0 rgba(255, 194, 106, 0); }
+}
 .portal-sound {
     position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
     min-height: 0; margin-right: clamp(245px, 21vw, 320px);

@@ -15,6 +15,40 @@
     }
 }
 
+// Active filter indicator on closed category disclosure & inline count target.
+html[data-experience="true"] body.experience-enabled {
+    .exp-index__count [data-exp-count] {
+        display: inline-block;
+    }
+
+    .exp-filter-menu[data-has-filter="true"] > summary {
+        color: var(--exp-paper);
+        border-color: color-mix(in srgb, var(--exp-mint) 55%, var(--exp-line));
+
+        &::before {
+            content: "";
+            width: 6px;
+            height: 6px;
+            margin-right: 8px;
+            border-radius: 50%;
+            background: var(--exp-mint);
+            flex-shrink: 0;
+        }
+    }
+
+    // Subtle hairline orbital ring around avatar when audio plays (preserves black drop-shadow).
+    .exp-hero .home-profile__announcement-toggle::before {
+        content: "";
+        position: absolute;
+        inset: -6px;
+        border-radius: 50%;
+        border: 1px solid color-mix(in srgb, var(--exp-mint) 48%, transparent);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity .28s ease, scale 120ms linear;
+    }
+}
+
 @media (prefers-reduced-motion: no-preference) {
     html[data-experience="true"] body.experience-enabled .exp-filter-menu[open] > div {
         animation: site-filter-panel-in 180ms cubic-bezier(.22, 1, .36, 1) both;
@@ -23,6 +57,45 @@
     .article-content .copyCodeButton[data-copied]::after {
         transform-origin: center;
         animation: site-copy-confirm-in 190ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+
+    // Audio-linked celestial drift & low-frequency breath on Hero orb and avatar ring.
+    html[data-experience="true"][data-audio-playing="true"] body.experience-enabled {
+        .exp-hero__orb {
+            scale: calc(1 + var(--audio-bass, 0) * .028);
+            transition: scale 120ms linear;
+            animation: site-orb-orbit 56s linear infinite;
+
+            &::after {
+                scale: calc(1 + var(--audio-bass, 0) * .55);
+                box-shadow: 0 0 calc(24px + var(--audio-bass, 0) * 26px) color-mix(in srgb, var(--exp-mint) 70%, transparent);
+                transition: scale 115ms linear, box-shadow 120ms linear;
+            }
+        }
+
+        .exp-hero .home-profile__announcement-toggle::before {
+            opacity: calc(.16 + var(--audio-bass, 0) * .42);
+            scale: calc(1 + var(--audio-bass, 0) * .034);
+        }
+    }
+
+    // Photo wall shortcut card: Polaroid fan-out on hover/focus.
+    html[data-experience="true"] body.experience-enabled .exp-home-features .home-feature-card--gallery {
+        .home-gallery-teaser__stack img {
+            transition: transform 310ms cubic-bezier(.22, 1, .36, 1), box-shadow 260ms ease;
+
+            &:nth-child(2) { transition-delay: 24ms; }
+            &:nth-child(3) { transition-delay: 48ms; }
+        }
+
+        &:hover .home-gallery-teaser__stack img,
+        &:focus-visible .home-gallery-teaser__stack img {
+            box-shadow: 0 18px 28px rgba(0, 0, 0, .24);
+
+            &:nth-child(1) { transform: translate(-9px, -4px) rotate(-7deg) scale(1.04); }
+            &:nth-child(2) { transform: translateY(-9px) rotate(0deg) scale(1.09); }
+            &:nth-child(3) { transform: translate(9px, -3px) rotate(7deg) scale(1.04); }
+        }
     }
 }
 
@@ -34,4 +107,9 @@
 @keyframes site-copy-confirm-in {
     from { transform: scaleX(0); }
     to { transform: scaleX(1); }
+}
+
+@keyframes site-orb-orbit {
+    from { rotate: -20deg; }
+    to { rotate: 340deg; }
 }
