@@ -1,22 +1,28 @@
-{{ define "body-class" }}hall-page{{ end }}
+{{ define "body-class" }}world-page{{ end }}
 {{ define "main" }}
 {{ $hall := hugo.Data.hall }}
-<main class="hall-shell" data-hall data-room="{{ (index $hall.rooms 0).id }}">
-  <div class="hall-atmosphere" aria-hidden="true"><span></span><span></span><span></span></div>
-  <header class="hall-header"><div><p class="hall-eyebrow">{{ $hall.eyebrow }}</p><h1>{{ $hall.title }}</h1><p class="hall-subtitle">{{ $hall.subtitle }}</p></div><div class="hall-status"><span></span>展厅在线</div></header>
-  <section class="hall-stage" aria-label="作品展厅">
-    <div class="hall-stage__backdrop" data-hall-backdrop></div><div class="hall-stage__grid" aria-hidden="true"></div><div class="hall-stage__beam" aria-hidden="true"></div>
-    <div class="hall-stage__copy"><p class="hall-room-number" data-hall-number>{{ (index $hall.rooms 0).number }}</p><p class="hall-room-kicker" data-hall-kicker>{{ (index $hall.rooms 0).title }}</p><h2 data-hall-title>{{ (index $hall.rooms 0).subtitle }}</h2><p data-hall-description>{{ (index $hall.rooms 0).description }}</p><div class="hall-stage__actions"><a class="hall-primary" data-hall-article href="{{ (index $hall.rooms 0).article }}">进入开发记录 <span>↗</span></a><button class="hall-secondary" type="button" data-hall-explore>探索展厅 <span>↓</span></button></div></div>
-    <div class="hall-stage__artifact" data-hall-artifact><div class="hall-artifact__halo" aria-hidden="true"></div><img data-hall-hero src="{{ (index $hall.rooms 0).image }}" alt="{{ (index $hall.rooms 0).title }}展厅主视觉" decoding="async" fetchpriority="high"><div class="hall-artifact__scan" aria-hidden="true"></div><span class="hall-artifact__label" data-hall-label>主展品 · 01</span></div>
-    <div class="hall-stage__controls" aria-label="切换展厅"><button type="button" data-hall-prev aria-label="上一个展厅">←</button><div class="hall-dots">{{ range $i, $room := $hall.rooms }}<button type="button" data-hall-room="{{ $room.id }}" aria-label="进入{{ $room.title }}" aria-pressed="{{ if eq $i 0 }}true{{ else }}false{{ end }}"><span>{{ $room.number }}</span></button>{{ end }}</div><button type="button" data-hall-next aria-label="下一个展厅">→</button></div>
-  </section>
-  <section class="hall-exhibits" aria-labelledby="hall-exhibits-title"><header class="hall-section-heading"><div><p class="hall-eyebrow">COLLECTED ARTIFACTS</p><h2 id="hall-exhibits-title">展厅展品</h2></div><p class="hall-section-hint">使用 ← → 或 A / D 切换空间 · 点击展品查看成果</p></header>
-    {{ range $i, $room := $hall.rooms }}<div class="hall-room" data-hall-room-panel="{{ $room.id }}" data-accent="{{ $room.accent }}" data-palette="{{ $room.palette }}" data-description="{{ $room.description }}" {{ if ne $i 0 }}hidden{{ end }}><div class="hall-room__intro"><span>{{ $room.number }}</span><div><h3>{{ $room.title }}</h3><p>{{ $room.subtitle }}</p></div></div><div class="hall-exhibit-grid">{{ range $j, $exhibit := $room.exhibits }}<button class="hall-exhibit" type="button" data-hall-exhibit data-kind="{{ $exhibit.kind }}" data-title="{{ $exhibit.title }}" data-caption="{{ $exhibit.caption }}" data-image="{{ default "" $exhibit.image }}" data-model="{{ default "" $exhibit.model }}" data-demo="{{ default "" $room.demo }}" data-article="{{ $room.article }}"><span class="hall-exhibit__index">{{ printf "%02d" (add $j 1) }}</span>{{ if eq $exhibit.kind "image" }}<img src="{{ $exhibit.image }}" alt="{{ $exhibit.title }}" loading="lazy" decoding="async">{{ else }}<span class="hall-exhibit__placeholder">{{ if eq $exhibit.kind "demo" }}LIVE DEMO{{ else if eq $exhibit.kind "model" }}3D MODEL{{ else }}ARTICLE{{ end }}</span>{{ end }}<span class="hall-exhibit__meta"><strong>{{ $exhibit.title }}</strong><small>{{ $exhibit.caption }}</small></span><span class="hall-exhibit__arrow">↗</span></button>{{ end }}</div></div>{{ end }}
-  </section>
-  <dialog class="hall-detail" data-hall-dialog><button class="hall-detail__close" type="button" data-hall-close aria-label="关闭展品详情">×</button><div class="hall-detail__visual" data-hall-detail-visual></div><div class="hall-detail__content"><p class="hall-eyebrow">ARTIFACT INSPECTION</p><h2 data-hall-detail-title></h2><p data-hall-detail-caption></p><div class="hall-detail__actions"><a class="hall-primary" data-hall-detail-article href="#">查看开发记录 <span>↗</span></a><a class="hall-secondary" data-hall-detail-demo href="#" target="_blank" rel="noopener" hidden>启动在线 Demo <span>↗</span></a></div></div></dialog>
+<main class="world-shell" data-world data-base="{{ .Site.Home.RelPermalink }}">
+    <canvas class="world-canvas" data-world-canvas tabindex="0" aria-label="作品宇宙三维游览场景"></canvas>
+    <div class="world-vignette" aria-hidden="true"></div>
+    <header class="world-topbar">
+        <a class="world-brand" href="{{ .Site.Home.RelPermalink }}"><span class="world-brand__mark">✦</span><span><strong>作品宇宙</strong><small>INTERACTIVE PORTFOLIO WORLD</small></span></a>
+        <div class="world-live"><i></i><span>WORLD ONLINE</span><b data-world-status>中央大厅</b></div>
+    </header>
+    <aside class="world-panel world-panel--left" aria-live="polite"><p class="world-kicker">CURRENT LOCATION</p><h1 data-world-room-title>作品宇宙中央大厅</h1><p data-world-room-description>在大厅中自由行走，走向任意入口，进入作品的现场。</p><p class="world-hint" data-world-hint>点击开始后使用 WASD 行走，鼠标观察</p></aside>
+    <nav class="world-room-nav" aria-label="快速进入展厅">
+        {{ range $room := $hall.rooms }}<button type="button" data-world-room="{{ $room.id }}"><span>{{ $room.number }}</span><strong>{{ $room.title }}</strong><small>{{ $room.subtitle }}</small></button>{{ end }}
+    </nav>
+    <div class="world-crosshair" aria-hidden="true"><span></span><i></i></div>
+    <div class="world-map-hint" aria-hidden="true">WASD MOVE <b>·</b> MOUSE LOOK <b>·</b> CLICK PORTAL</div>
+    <div class="world-joystick" data-world-stick aria-label="移动摇杆"><span data-world-stick-knob></span></div>
+    <div class="world-start" data-world-start-screen>
+        <div class="world-start__card"><p class="world-kicker">WELCOME TO THE EXHIBITION WORLD</p><h2>走进作品现场</h2><p>从中央大厅出发，走向任意展厅。展品按照它们在现实中的尺度进入空间，高达会以大型机体展示，Apollo IE 会保持接近车辆的尺寸。</p><button class="world-primary" type="button" data-world-start>开始游览 <span>↗</span></button><small>桌面端使用 WASD 和鼠标 · 移动端使用屏幕摇杆</small></div>
+    </div>
+    <div class="world-loader" data-world-loader hidden><span></span><p data-world-loader-text>正在载入展品</p></div>
 </main>
-<script type="module" src="{{ "vendor/model-viewer/model-viewer.min.js" | relURL }}"></script>
+<script type="application/json" id="world-data">{{ $hall.rooms | jsonify | safeHTML }}</script>
+{{- $worldOpts := dict "minify" hugo.IsProduction -}}
+{{- $worldScript := resources.Get "ts/world.ts" | js.Build $worldOpts | fingerprint -}}
+<script type="module" src="{{ $worldScript.RelPermalink }}"></script>
 {{ end }}
-
-
-
+{{ define "right-sidebar" }}{{ end }}
