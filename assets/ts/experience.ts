@@ -103,6 +103,11 @@ export function initExperience() {
     // Only the explicit prompt is a shortcut. Portal/player clicks and native keys stay native.
     portal?.querySelector("[data-portal-enter]")?.addEventListener("click", () => {
         if (!portalScrollActive || !portal) return;
+        const destination = portal.dataset.portalDestination;
+        if (destination) {
+            location.assign(destination);
+            return;
+        }
         window.scrollTo({ top: portal.offsetHeight, behavior: reduced.matches ? "instant" : "smooth" });
     });
     window.addEventListener("scroll", queuePortalScroll, { passive: true });
