@@ -35,7 +35,16 @@ const isSitePage = (value: string) => {
     const url = new URL(value, location.href);
     const relative = url.pathname.slice(motionBase.length);
     return url.origin === location.origin && url.pathname.startsWith(motionBase) &&
-        !/^admin(?:\/|$)/.test(relative) && !/\.[a-z0-9]+$/i.test(url.pathname);
+        !/^(?:admin|hall)(?:\/|$)/i.test(relative) && !/\.[a-z0-9]+$/i.test(url.pathname);
+};
+
+const skipSafely = (transition: PageTransition) => {
+    transition.ready.catch(() => undefined);
+    transition.finished.catch(() => undefined);
+    transition.updateCallbackDone?.catch(() => undefined);
+    try {
+        transition.skipTransition();
+    } catch (_) {}
 };
 
 const clearCover = () => {
@@ -112,7 +121,10 @@ document.addEventListener("click", (event) => {
     const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
     if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
         link.hasAttribute("download") || link.target && link.target !== "_self" || link.relList.contains("external")) return;
-    if (!isSitePage(link.href) || pageURL(link.href) === pageURL(location.href)) return;
+    if (!isSitePage(link.href) || pageURL(link.href) === pageURL(location.href)) {
+        pendingDestination = "";
+        return;
+    }
     pendingDestination = pageURL(link.href);
 });
 
@@ -120,6 +132,12 @@ window.addEventListener("pageswap", ((event: TransitionEvent) => {
     window.dispatchEvent(new Event("site:motion-reset"));
     const transition = event.viewTransition;
     if (!transition) return;
+    const target = event.activation?.entry?.url || pendingDestination;
+    if (!isSitePage(location.href) || (target && !isSitePage(target))) {
+        skipSafely(transition);
+        resetTransition();
+        return;
+    }
     if (motionRoot.dataset.glassDeparture === "true") {
         // Keep the outgoing snapshot until the destination has its glass cover.
         // The destination skips the transition after its first paint is ready.
@@ -128,13 +146,12 @@ window.addEventListener("pageswap", ((event: TransitionEvent) => {
         transition.updateCallbackDone?.catch(() => undefined);
         return;
     }
-    watchTransition(transition);
-    const target = event.activation?.entry?.url || pendingDestination;
-    if (motionPreference.matches || !target || !isSitePage(target) || !isSitePage(location.href) || pageURL(target) === pageURL(location.href)) {
-        transition.skipTransition();
+    if (motionPreference.matches || !target || pageURL(target) === pageURL(location.href)) {
+        skipSafely(transition);
         resetTransition();
         return;
     }
+    watchTransition(transition);
     const containers = [...document.querySelectorAll<HTMLElement>("[data-transition-key]")];
     const targetPath = new URL(target, location.href).pathname;
     const destination = containers.find(element => element.dataset.transitionKey === targetPath);
@@ -155,19 +172,18 @@ window.addEventListener("pagereveal", ((event: TransitionEvent) => {
         return;
     }
     if (motionRoot.dataset.glassArrival === "true") {
-        transition.ready.catch(() => undefined);
-        transition.finished.catch(() => undefined);
-        transition.updateCallbackDone?.catch(() => undefined);
-        transition.skipTransition(); resetTransition(); return;
-    }
-    watchTransition(transition);
-    const activation = (window as Window & { navigation?: { activation?: PageActivation } }).navigation?.activation;
-    const source = activation?.from?.url;
-    if (motionPreference.matches || !isSitePage(location.href) || source && (!isSitePage(source) || pageURL(source) === pageURL(location.href))) {
-        transition.skipTransition();
+        skipSafely(transition);
         resetTransition();
         return;
     }
+    const activation = (window as Window & { navigation?: { activation?: PageActivation } }).navigation?.activation;
+    const source = activation?.from?.url;
+    if (motionPreference.matches || !isSitePage(location.href) || (source && (!isSitePage(source) || pageURL(source) === pageURL(location.href)))) {
+        skipSafely(transition);
+        resetTransition();
+        return;
+    }
+    watchTransition(transition);
     let key = "";
     try {
         const record = JSON.parse(sessionStorage.getItem(coverStorageKey) || "null");

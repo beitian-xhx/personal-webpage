@@ -32,8 +32,16 @@ jobs:
           sudo mv hugo /usr/local/bin/hugo
           hugo version
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - name: Build
         run: hugo --minify
+
+      - name: Verify orbital hall build
+        run: node tools/hall/check.mjs ./public
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4

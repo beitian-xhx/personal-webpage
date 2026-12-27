@@ -1,28 +1,234 @@
-{{ define "body-class" }}world-page{{ end }}
-{{ define "main" }}
-{{ $hall := hugo.Data.hall }}
-<main class="world-shell" data-world data-base="{{ .Site.Home.RelPermalink }}">
-    <canvas class="world-canvas" data-world-canvas tabindex="0" aria-label="作品宇宙三维游览场景"></canvas>
-    <div class="world-vignette" aria-hidden="true"></div>
-    <header class="world-topbar">
-        <a class="world-brand" href="{{ .Site.Home.RelPermalink }}"><span class="world-brand__mark">✦</span><span><strong>作品宇宙</strong><small>INTERACTIVE PORTFOLIO WORLD</small></span></a>
-        <div class="world-live"><i></i><span>WORLD ONLINE</span><b data-world-status>中央大厅</b></div>
-    </header>
-    <aside class="world-panel world-panel--left" aria-live="polite"><p class="world-kicker">CURRENT LOCATION</p><h1 data-world-room-title>作品宇宙中央大厅</h1><p data-world-room-description>在大厅中自由行走，走向任意入口，进入作品的现场。</p><p class="world-hint" data-world-hint>点击开始后使用 WASD 行走，鼠标观察</p></aside>
-    <nav class="world-room-nav" aria-label="快速进入展厅">
-        {{ range $room := $hall.rooms }}<button type="button" data-world-room="{{ $room.id }}"><span>{{ $room.number }}</span><strong>{{ $room.title }}</strong><small>{{ $room.subtitle }}</small></button>{{ end }}
-    </nav>
-    <div class="world-crosshair" aria-hidden="true"><span></span><i></i></div>
-    <div class="world-map-hint" aria-hidden="true">WASD MOVE <b>·</b> MOUSE LOOK <b>·</b> CLICK PORTAL</div>
-    <div class="world-joystick" data-world-stick aria-label="移动摇杆"><span data-world-stick-knob></span></div>
-    <div class="world-start" data-world-start-screen>
-        <div class="world-start__card"><p class="world-kicker">WELCOME TO THE EXHIBITION WORLD</p><h2>走进作品现场</h2><p>从中央大厅出发，走向任意展厅。展品按照它们在现实中的尺度进入空间，高达会以大型机体展示，Apollo IE 会保持接近车辆的尺寸。</p><button class="world-primary" type="button" data-world-start>开始游览 <span>↗</span></button><small>桌面端使用 WASD 和鼠标 · 移动端使用屏幕摇杆</small></div>
+{{- $hall := hugo.Data.hall -}}
+{{- $style := resources.Get "scss/world.scss" | css.Sass | minify | fingerprint -}}
+{{- $script := resources.Get "ts/world.ts" | js.Build (dict "minify" hugo.IsProduction "target" "es2020") | fingerprint -}}
+{{- $posts := where site.RegularPages "Section" "post" -}}
+{{- $archive := slice -}}
+{{- range $posts.ByDate.Reverse -}}
+    {{- $archive = $archive | append (dict "title" .Title "summary" .Description "url" .RelPermalink "date" (.Date.Format "2006.01.02") "id" .File.ContentBaseName) -}}
+{{- end -}}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{{ $hall.title }} · {{ .Title }} | {{ site.Title }}</title>
+  <meta name="description" content="{{ .Description }}">
+  <meta name="theme-color" content="#09111b">
+  <link rel="icon" href="{{ "favicon.svg" | relURL }}">
+  <link rel="canonical" href="{{ .Permalink }}">
+  <link rel="stylesheet" href="{{ $style.RelPermalink }}">
+  <link rel="modulepreload" href="{{ "vendor/three/three.module.js" | relURL }}">
+</head>
+<body>
+<main id="world" data-base="{{ site.Home.RelPermalink }}" data-mode="start">
+  <canvas id="viewport" aria-label="第一人称展馆，WASD 移动，拖动转向，E 观察，M 导览" tabindex="0"></canvas>
+  <div class="shade"></div>
+  <div id="cut" aria-hidden="true"></div>
+  <section class="start">
+    <a href="{{ site.Home.RelPermalink }}" class="brand"><i class="logo"></i>北天　/　作品宇宙</a>
+    <div class="intro">
+      <div class="eyebrow"><i></i> ORBITAL GALLERY　 /　 01</div>
+      <h1>{{ $hall.title }}</h1>
+      <p>从机甲脚下出发，自由探索 {{ len $hall.rooms }} 件展品。</p>
+      <div class="start-cta">
+        <button class="primary" disabled id="enter"><span>正在准备展馆</span> <b>→</b></button>
+        <button id="boot-retry" hidden>重新载入</button>
+      </div>
+      <div id="boot-progress" class="boot-progress" role="status" aria-live="polite">
+        <div class="boot-track" aria-hidden="true"><div id="boot-bar"></div></div>
+        <span id="boot-text">正在初始化轨道展馆…</span>
+      </div>
+      <div class="how desktop">W A S D　移动　　 鼠标拖动　环顾　　 E　交互</div>
+      <div class="how touch">左手摇杆行走　·　右手滑动环顾</div>
     </div>
-    <div class="world-loader" data-world-loader hidden><span></span><p data-world-loader-text>正在载入展品</p></div>
+    <div class="edition">BEITIAN &nbsp; / &nbsp; ORBITAL MUSEUM</div>
+  </section>
+  <section class="hud" aria-label="展馆导览">
+    <div class="location">
+      <i class="logo"></i>
+      <div><small id="sector">CENTRAL DECK</small><strong id="location">中央大厅</strong></div>
+    </div>
+    <div class="actions">
+      <button id="mapButton" aria-label="展馆地图"><svg viewBox="0 0 24 24"><path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16m6-14v16"/></svg><span id="count">0 / {{ len $hall.rooms }}</span></button>
+      <button id="pauseButton" aria-label="暂停与设置"><svg viewBox="0 0 24 24"><path d="M8 4v16m8-16v16" stroke-width="3"/></svg></button>
+    </div>
+    <div class="walk">
+      <div class="aim"></div>
+      <div id="finder" hidden>
+        <div class="frame" aria-hidden="true"></div>
+        <div class="camera-tools">
+          <button id="stopCamera">退出取景</button>
+          <button id="shutter" class="primary">拍照 <kbd class="desktop">空格</kbd></button>
+          <button id="darkroom">回暗房</button>
+        </div>
+      </div>
+      <button id="tracking" hidden title="结束导航"><b id="bearing">↑</b><span id="distance"></span><i>×</i></button>
+      <button class="radar" id="radar" aria-label="打开地图"><canvas width="336" height="256" id="mini"></canvas></button>
+      <div id="guide" class="desktop"><span><kbd>WASD</kbd> 行走</span><span><kbd>Shift</kbd> 跑步</span><span><kbd>空格</kbd> 跳跃</span><span><kbd>M</kbd> 地图</span><span><kbd>C</kbd> 拍照</span><span><kbd>Esc</kbd> 暂停</span></div>
+      <div class="touch" id="joystick" aria-label="移动摇杆"><i></i></div>
+      <button class="prompt" id="interact" aria-live="polite" hidden><kbd>E</kbd><span></span></button>
+      <button class="touch" id="hop" aria-label="跳跃">↑</button>
+      <div class="touch" id="lookHint">滑动环顾</div>
+    </div>
+  </section>
+  <section class="inspect" aria-label="展品观察">
+    <div class="inspect-info">
+      <div id="inspectCode" class="eyebrow"></div>
+      <h2 id="inspectTitle"></h2>
+      <p id="caption"></p>
+      <div class="inspect-links">
+        <button id="demonstrate" class="primary"></button>
+        <button id="viewShot" hidden>查看照片</button>
+        <button id="showPhotos" hidden>查看图集</button>
+        <button id="article">馆内阅读</button>
+        <a id="demo" target="_blank" rel="noopener">在线演示 ↗</a>
+        <button id="openArchive">作品档案</button>
+      </div>
+    </div>
+    <div class="zoom">
+      <span class="desktop">拖动环绕 · 滚轮对准缩放 · 右键平移</span>
+      <button id="recenter" aria-label="复位视角" title="复位视角 (R)">⟲</button>
+      <button id="out" aria-label="缩小">−</button>
+      <button id="in" aria-label="放大">＋</button>
+    </div>
+    <button id="return" class="back">返回步行　×</button>
+  </section>
+  <section id="proof" hidden aria-label="照片预览">
+    <canvas id="negative"></canvas>
+    <div class="camera-tools">
+      <button id="reshoot">继续取景</button>
+      <a id="saveShot" class="primary" download="北天-轨道展馆.png">保存照片</a>
+      <button id="putAway">带回暗房</button>
+    </div>
+  </section>
+  <section id="album" aria-label="展品影像" hidden>
+    <header>
+      <div><div class="eyebrow" id="albumSeries"></div><h2 id="albumTitle"></h2></div>
+      <button id="albumLeave">返回步行　×</button>
+    </header>
+    <div class="media">
+      <img id="still" alt="" draggable="false">
+      <video id="reel" preload="none" controls muted playsinline hidden aria-label="Apollo IE 环绕短片"></video>
+      <span id="mediaState" role="status"></span>
+    </div>
+    <footer>
+      <div id="pages">
+        <button id="previous" aria-label="上一张">←</button>
+        <span id="stillTitle" aria-live="polite"></span>
+        <button id="next" aria-label="下一张">→</button>
+      </div>
+      <div class="media-actions">
+        <button id="playReel">▶　30 秒短片</button>
+        <button id="toOrbit" class="primary">环绕观察</button>
+      </div>
+    </footer>
+  </section>
+  <div class="toast" role="status" aria-live="polite" aria-atomic="true" id="toast" hidden></div>
+  <div class="load" role="status" aria-live="polite" id="loading" hidden></div>
+  <section id="fatal" hidden><h2>展馆暂时无法启动</h2><p id="reason"></p><button class="primary" id="retry">重新载入</button> <a href="{{ "archives/" | relURL }}">查看文章归档 ↗</a></section>
+  <dialog id="menu" aria-labelledby="menuTitle">
+    <header>
+      <div>
+        <div class="eyebrow" id="menuEyebrow"><span class="eyebrow-default">BEITIAN　 /　 ORBITAL GALLERY</span><span class="eyebrow-archive">BEITIAN　 ·　 ORBITAL ARCHIVE</span></div>
+        <h2 id="menuTitle">展馆地图</h2>
+      </div>
+      <button id="close" aria-label="关闭">×</button>
+    </header>
+    <div id="mapPage">
+      <div class="switch" role="group" aria-label="前往方式">
+        <button aria-pressed="true" id="instant">快速前往</button>
+        <button aria-pressed="false" id="walking">步行导航</button>
+        <button id="stopGuide" hidden>结束导航</button>
+      </div>
+      <div class="map-page">
+      <div>
+        <canvas id="map" width="920" height="728" aria-label="实时位置与展厅平面图"></canvas>
+        <p id="mapHelp">白色箭头是你的位置，选择目的地即可快速前往。</p>
+        <div class="places">
+          <button data-id="lobby"><b>00</b> 中央大厅</button>
+          <button data-id="lift"><b>↑</b> 观景升降梯</button>
+          <button data-id="library"><b>▤</b> 作品档案</button>
+        </div>
+      </div>
+      <nav id="routes" aria-label="展区列表">
+        {{ range $hall.rooms }}
+        <button data-id="{{ .id }}" style="--accent:{{ .accent }}"><i>{{ .number }}</i><span>{{ .title }}<small>{{ .name }}</small></span><b>→</b></button>
+        {{ end }}
+
+      </nav>
+      </div>
+    </div>
+    <div id="settings" hidden>
+      <p class="desktop">WASD 或方向键移动，Shift 加速，空格跳跃。拖动鼠标环顾，按 F 锁定鼠标，Esc 释放。靠近后按 E 观察，按 M 展开地图，H 隐藏界面。步行中按 C 取景，空格拍照。观察时右键平移，R 复位，空格操作展品。</p>
+      <p class="touch">左手摇杆移动，右手滑动转向。靠近展品后点观察，双指捏合调整距离。</p>
+      <label>转向灵敏度 <input type="range" min="0.4" max="2" step=".1" value="1" id="sense"></label>
+      <label>画面质量 <select id="quality"><option value="auto">自动</option><option value="high">精细</option><option value="low">流畅</option></select></label>
+      <label>脚步与交互音效 <input type="checkbox" id="sound" checked></label>
+      <label>行走起伏 <input type="checkbox" id="bob" checked></label>
+      <label>显示帧率 <input type="checkbox" id="fps" /></label>
+      <div class="row"><button class="primary" id="resume">继续游览</button><button id="cameraButton">打开取景器</button><button id="fullscreen">全屏</button><button id="library">作品档案</button><a href="{{ site.Home.RelPermalink }}">退出展馆 ↗</a></div>
+    </div>
+    <div id="archive" hidden>
+      <div class="archive-toolbar">
+        <div id="archive-filters" class="archive-filters" role="group" aria-label="作品分类筛选">
+          <button type="button" class="archive-chip is-active" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" class="archive-chip" data-filter="hardware" aria-pressed="false">3D 与硬件</button>
+          <button type="button" class="archive-chip" data-filter="ai" aria-pressed="false">AI 与工程</button>
+          <button type="button" class="archive-chip" data-filter="design" aria-pressed="false">视觉与随笔</button>
+        </div>
+        <div class="archive-search-wrap">
+          <label class="archive-search-box">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input type="search" id="archive-search" placeholder="检索作品标题或关键词…" autocomplete="off" spellcheck="false" aria-label="检索作品标题或关键词">
+          </label>
+          <span id="archive-count" class="archive-count" aria-live="polite">共 {{ len $posts }} 篇</span>
+        </div>
+      </div>
+      <div id="archive-list" class="archive-grid">
+        {{- range $posts.ByDate.Reverse }}
+        {{- $room := index (where $hall.rooms "article" .File.ContentBaseName) 0 }}
+        <article class="archive-entry archive-card" data-post-card="{{ .File.ContentBaseName }}"{{ with $room }} style="--accent:{{ .accent }}" data-room="{{ .id }}"{{ end }}>
+          <button type="button" class="read-entry" data-post="{{ .File.ContentBaseName }}">
+            <div class="archive-card-meta">
+              {{- with $room }}<span class="archive-badge"><b>{{ .number }}</b> {{ .title }}</span>{{- end }}
+              <time class="archive-date">{{ .Date.Format "2006.01.02" }}</time>
+            </div>
+            <strong class="archive-card-title">{{ .Title }}</strong>
+            <span class="archive-card-summary">{{ .Description }}</span>
+          </button>
+          <div class="archive-card-foot">
+            <button type="button" class="archive-read-cta" data-post="{{ .File.ContentBaseName }}">阅读全文 <i>→</i></button>
+            {{- with $room }}<button type="button" class="archive-jump" data-id="{{ .id }}" style="--accent:{{ .accent }}">去 {{ .number }} {{ .title }} ↗</button>{{- end }}
+          </div>
+        </article>
+        {{- end }}
+      </div>
+      <p id="archive-empty" class="archive-empty" hidden>未找到匹配的作品，可切换分类或清空检索关键词。</p>
+      <div class="archive-footer-hint" aria-hidden="true"><span><kbd>Esc</kbd> 返回 / 关闭</span><span class="hint-sep">·</span><span>点击卡片馆内阅读</span></div>
+    </div>
+    <article id="reader" hidden>
+      <div id="reader-sticky" class="reader-sticky">
+        <div id="reader-progress" class="reader-progress" aria-hidden="true"><div id="reader-progress-bar"></div></div>
+        <div class="reader-sticky-inner">
+          <button type="button" id="reader-back" class="reader-back">← 返回作品档案</button>
+          <button type="button" id="reader-exhibit" class="reader-exhibit" hidden>前往展台 ↗</button>
+        </div>
+      </div>
+      <div class="reader-body">
+        <div class="story-byline"><time id="storyDate"></time><a id="original" target="_blank" rel="noopener">打开原网页 ↗</a></div>
+        <h1 id="storyTitle"></h1>
+        <div id="storyContent"></div>
+        <div class="reader-end"><button class="primary" id="storyEnd">返回展台</button></div>
+      </div>
+    </article>
+  </dialog>
+  <output id="rate" hidden></output>
+  <noscript>三维展馆需要开启 JavaScript。<a href="{{ "archives/" | relURL }}">直接查看全部文章</a></noscript>
 </main>
-<script type="application/json" id="world-data">{{ $hall.rooms | jsonify | safeHTML }}</script>
-{{- $worldOpts := dict "minify" hugo.IsProduction -}}
-{{- $worldScript := resources.Get "ts/world.ts" | js.Build $worldOpts | fingerprint -}}
-<script type="module" src="{{ $worldScript.RelPermalink }}"></script>
-{{ end }}
-{{ define "right-sidebar" }}{{ end }}
+{{- range $posts }}
+<template id="story-{{ .File.ContentBaseName }}">{{ .Content }}</template>
+{{- end }}
+<script id="world-data" type="application/json">{{ dict "rooms" $hall.rooms "posts" $archive | jsonify | safeJS }}</script>
+<script type="module" src="{{ $script.RelPermalink }}"></script>
+</body>
+</html>

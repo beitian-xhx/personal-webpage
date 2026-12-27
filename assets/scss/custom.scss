@@ -4728,5 +4728,19 @@ html[data-scheme="dark"] .home-profile-layout .home-profile__avatar {
 @import "_ambient-flow.scss";
 @import "_site-audio.scss";
 @import "_ui-moments.scss";
-@import "hall.scss";
-@import "world.scss";
+
+.main-article .article-meta {
+    flex-wrap: wrap;
+    .article-exhibit {
+        display: inline-flex;
+        align-items: center;
+        gap: .65rem;
+        color: var(--accent-color);
+        font-size: 1.4rem;
+        font-weight: 600;
+        line-height: 1.6;
+        white-space: nowrap;
+        &:hover, &:focus-visible { text-decoration: underline; text-underline-offset: .4rem; }
+        @media print { display: none; }
+    }
+}

@@ -352,7 +352,7 @@ export function initExperience() {
         const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
         if (target && !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && !target.download && (!target.target || target.target === "_self")) {
             const url = new URL(target.href);
-            if (url.origin === location.origin && url.pathname !== location.pathname && /\/$/.test(url.pathname) && !/\/admin\//.test(url.pathname)) {
+            if (url.origin === location.origin && url.pathname !== location.pathname && /\/$/.test(url.pathname) && !/\/(?:admin|hall)(?:\/|$)/i.test(url.pathname)) {
                 event.preventDefault();
                 if (target.matches("[data-exp-row], .right-sidebar a.recent-project") && document.body.classList.contains("home-profile-layout")) {
                     if (glassNavigating) return;

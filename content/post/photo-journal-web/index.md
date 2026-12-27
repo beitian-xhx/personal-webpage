@@ -25,8 +25,6 @@ license: false
 - 用 Tailwind 快速搭建响应式网格与深浅主题
 - 学会了静态站的构建与自动部署流程
 
-## 在线体验
+## 在展馆拍一张照片
 
-<iframe src="https://www.bilibili.com/video/BV1xxxxxxxxx" allowfullscreen></iframe>
-
-> 占位内容：请把 `live` / `repo` 替换为真实链接，封面图可在后台「素材库」上传后填入。
+我给[作品宇宙里的光影暗房]({{< relref "/page/hall" >}}?exhibit=photo)放了一台相机。打开取景器，走到喜欢的角度，再按快门。拍下的画面会出现在相机背面，离开展馆前还可以把它保存到本机。

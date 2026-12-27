@@ -1,0 +1,28 @@
+Photographic PBR Texture Credits — Orbital Exhibition Hall
+==========================================================
+
+All photographic PBR textures in this directory are sourced from Poly Haven
+(https://polyhaven.com/) under the Creative Commons Zero (CC0 1.0 Universal)
+Public Domain Dedication:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Assets used (converted from 1K source maps to optimized WebP):
+- granite-{albedo,normal,rough}.webp
+  Source: Poly Haven "Granite Tile" (granite_tile) — CC0 1.0
+  URL: https://polyhaven.com/a/granite_tile
+
+- concrete-{albedo,normal,rough}.webp
+  Source: Poly Haven "Concrete Wall 004" (concrete_wall_004) — CC0 1.0
+  URL: https://polyhaven.com/a/concrete_wall_004
+
+- walnut-{albedo,normal,rough}.webp
+  Source: Poly Haven "Dark Wood" (dark_wood) — CC0 1.0
+  URL: https://polyhaven.com/a/dark_wood
+
+- metal-{albedo,normal,rough}.webp
+  Source: Poly Haven "Blue Metal Plate" (blue_metal_plate, albedo neutralized to grayscale) — CC0 1.0
+  URL: https://polyhaven.com/a/blue_metal_plate
+
+Original project-generated architectural decals (MIT / site author):
+- hangar-decal.webp (Bay 01 Freedom Hangar floor deck markings)
+- ship-blueprint.webp (Bay 02 Natural Selection orbital elevation plate)

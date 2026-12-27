@@ -30,6 +30,14 @@
         {{ end }}
         {{ if $showTranslations }}<div class="article-meta__translations inline-meta">{{ partial "helper/icon" "language" }}{{ range $Page.Translations }}{{ $languageLabel := .Language.Label }}{{ if and (eq .Language.Lang "zh") (not (hasPrefix $Page.Language.Lang "zh")) }}{{ $languageLabel = "Chinese (Simplified)" }}{{ end }}<a href="{{ .RelPermalink }}" class="link">{{ $languageLabel }}</a>{{ end }}</div>{{ end }}
         {{ if $showTags }}<div class="article-tags inline-meta">{{ partial "helper/icon" "tag" }}{{ range ($Page.GetTerms "tags") }}<a href="{{ .RelPermalink }}" class="link">{{ .LinkTitle }}</a>{{ end }}</div>{{ end }}
+        {{ if and (not $IsList) (eq $Page.Section "post") }}
+            {{ range where hugo.Data.hall.rooms "article" $Page.File.ContentBaseName }}
+            <a class="article-exhibit" href="{{ "hall/" | relURL }}?exhibit={{ .id }}">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M12 2 2.8 7.1v9.8L12 22l9.2-5.1V7.1L12 2Zm0 10L2.8 7.1M12 12l9.2-4.9M12 12v10"/></svg>
+                进入展馆 · {{ .number }} {{ .title }} <span aria-hidden="true">→</span>
+            </a>
+            {{ end }}
+        {{ end }}
     </footer>
     {{ end }}
 </div>

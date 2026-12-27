@@ -1,171 +1,1162 @@
-type WorldExhibit = { title: string; kind?: string; model?: string; caption?: string };
-type WorldRoom = { id: string; number: string; title: string; subtitle: string; description: string; accent: string; palette: string; exhibits?: WorldExhibit[] };
-type Three = any;
+import { renderPost } from './hall/reader'
+import { photography } from './hall/photography'
+import { albumViewer } from './hall/album'
+import { file } from './hall/resources'
+import { navigatorGrid,deckGuide,distance } from './hall/navigation'
+import { frameExhibit } from './hall/framing'
+import { createRenderer } from './hall/render'
+import { createArchitecturalMaterials } from './hall/materials'
+import { buildEnvironment } from './hall/environment'
+import { stationInterior, type Room, type Post } from './hall/architecture'
+import { createExhibits } from './hall/exhibits'
+import { controls, footsteps } from './hall/controls'
+import { drawMap, mapTarget, eye, lobby, locationOf, nearExhibit, stations, makeLift, lift, atLift, deckHeight, atLibrary, library, clearPose, canStand, type Point } from './hall/plan'
 
-type ModelPlacement = { exhibit: WorldExhibit; offsetX: number; targetHeight: number };
-type RoomNode = { room: WorldRoom; position: any; yaw: number; group: any; loaded: boolean; loading: boolean; models: ModelPlacement[] };
+const el=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E
+const button=(id:string)=>el<HTMLButtonElement>(id)
+const input=(id:string)=>el<HTMLInputElement>(id)
+const canvas=el<HTMLCanvasElement>('viewport')
+const world=el('world')
+const clamp=(v:number,low:number,high:number)=>Math.max(low,Math.min(high,v))
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+const base=new URL(world.dataset.base!,location.href)
+const menu=el<HTMLDialogElement>('menu')
+const enter=button('enter')
+const retry=button('retry')
+const interact=button('interact')
+const action=button('demonstrate')
+const quality=el<HTMLSelectElement>('quality')
+const savedKey='beitian-hall-v1'
+const compactMedia=matchMedia('(pointer: coarse), (max-width: 720px)')
+const isCompact=()=>compactMedia.matches
+const bootProgress=document.getElementById('boot-progress')
+const bootBar=document.getElementById('boot-bar')
+const bootText=document.getElementById('boot-text')
+const bootRetry=document.getElementById('boot-retry') as HTMLButtonElement | null
+let bootPercent=0
+function setBoot(percent:number,text?:string,options?:{done?:boolean;failed?:boolean}){
+    bootPercent=clamp(percent,0,100)
+    const rounded=Math.round(bootPercent)
+    if(bootBar)bootBar.style.width=rounded+'%'
+    if(bootProgress){
+        bootProgress.setAttribute('aria-valuenow',String(rounded))
+        if(options?.done!==undefined)bootProgress.hidden=options.done
+    }
+    if(bootText&&text!==undefined)bootText.textContent=text
+    if(bootRetry&&options?.failed!==undefined)bootRetry.hidden=!options.failed
+}
+let contextLost=false
+let savedMode:'start'|'walk'|'inspect'='start'
+let rafId=0
+let onContextRestored:(()=>void)|null=null
+function fatal(message:string){
+    world.dataset.mode='error'
+    el('reason').textContent=message
+    el('fatal').hidden=false
+    if(menu.open)menu.close()
+    if(document.pointerLockElement===canvas)document.exitPointerLock()
+}
+retry.onclick=()=>location.reload()
+canvas.addEventListener('webglcontextlost',event=>{
+    event.preventDefault()
+    if(contextLost)return
+    contextLost=true
+    const current=world.dataset.mode
+    if(current==='start'||current==='walk'||current==='inspect')savedMode=current
+    if(rafId){cancelAnimationFrame(rafId);rafId=0}
+    fatal('图形设备连接中断，正在等待恢复；若长时间未恢复请重新载入。')
+})
+canvas.addEventListener('webglcontextrestored',()=>{
+    if(!contextLost)return
+    contextLost=false
+    el('fatal').hidden=true
+    world.dataset.mode=savedMode
+    onContextRestored?.()
+})
 
-const initWorld = async () => {
-    const shell = document.querySelector<HTMLElement>("[data-world]");
-    const canvas = shell?.querySelector<HTMLCanvasElement>("[data-world-canvas]");
-    const data = document.querySelector<HTMLScriptElement>("#world-data");
-    if (!shell || !canvas || !data) return;
+async function start(){
+    const {rooms,posts}:{rooms:Room[];posts:Post[]}=JSON.parse(el('world-data').textContent!)
+    if (!Array.isArray(rooms)||!rooms.every(room=>room.id in stations))throw Error('展厅配置无效')
+    const byId:Record<string,Room>=Object.fromEntries(rooms.map(r=>[r.id,r]))
+    const modelToRoom:Record<string,string>={}
+    for(const r of rooms){
+        if(r.model)modelToRoom[r.model]=r.id
+        if(r.variant)modelToRoom[r.variant]=r.id
+    }
+    setBoot(12,'正在加载三维引擎…',{done:false,failed:false})
+    const local=(name:string)=>file(base,'vendor/three/'+name)
+    const [T,{GLTFLoader},{MeshoptDecoder}]=await Promise.all([
+        import(local('three.module.js')), import(local('GLTFLoader.js')), import(local('meshopt_decoder.module.js'))
+    ])
+    if(!MeshoptDecoder.supported){fatal('模型解码需要 WebAssembly，请换用支持它的浏览器。');return}
+    if(!canvas.getContext('webgl2',{antialias:true,powerPreference:'high-performance',alpha:false})){
+        fatal('请在浏览器中开启 WebGL 2 和硬件加速，再重新载入。');return
+    }
+    setBoot(38,'正在构建展馆空间…')
+    const view=createRenderer(T,canvas)
+    const {scene,camera,needShadow}=view
+    const archMats=createArchitecturalMaterials(T,view.renderer,base)
+    if(view.deck)archMats.applyFloorPBR(view.deck,20,14)
+    const kit=stationInterior(T,scene,rooms,posts,base,archMats)
+    const occluders:any[]=[]
+    const isDescendant=(node:any,ancestor:any)=>{
+        for(let cur=node;cur;cur=cur.parent)if(cur===ancestor)return true
+        return false
+    }
+    scene.traverse((obj:any)=>{
+        if(!obj.isInstancedMesh||obj.material?.transparent)return
+        if((obj.layers.mask&1)===0)return
+        if(kit.car&&isDescendant(obj,kit.car))return
+        occluders.push(obj)
+    })
+    const env=buildEnvironment({T,scene,renderer:view.renderer,materials:archMats,rooms})
+    const baseChildren=new Set<any>(scene.children)
+    const collection=createExhibits(T,scene,kit,new GLTFLoader().setMeshoptDecoder(MeshoptDecoder),rooms,base,needShadow,notify)
+    const burstPose=()=>!!collection.loaded.get('burst')?.visible
+    const pageAbort=new AbortController()
+    const pageSig={signal:pageAbort.signal}
+    const sound=footsteps(input('sound'))
+    const seen=new Set<string>()
+    const readPosts=new Set<string>()
+    const postIds=new Set(posts.map(p=>p.id))
+    input('bob').checked=!reduced
+    try {
+        const saved=JSON.parse(localStorage.getItem(savedKey)||'{}')
+        for(const id of saved.seen||[]) if(byId[id])seen.add(id)
+        for(const id of saved.read||[]) if(postIds.has(id))readPosts.add(id)
+        if(typeof saved.sound==='boolean')input('sound').checked=saved.sound
+        if(!reduced && typeof saved.bob==='boolean')input('bob').checked=saved.bob
+        if(saved.sense)input('sense').value=saved.sense
+        if(['low','high','auto'].includes(saved.quality))quality.value=saved.quality
+    }catch{ /* Private browsing can disable local storage. */ }
+    view.quality(quality.value)
+    const save=()=>{
+        try{
+            localStorage.setItem(savedKey,JSON.stringify({seen:[...seen],read:[...readPosts],quality:quality.value,sense:input('sense').value,
+                bob:input('bob').checked,sound:input('sound').checked}))
+        }catch{ /* The current visit stays usable without persistence. */ }
+    }
+    function progress(){
+        el('count').textContent=seen.size+' / '+rooms.length
+        el('count').title='已观察 '+seen.size+' 件展品'
+        menu.querySelectorAll<HTMLButtonElement>('#routes [data-id]').forEach(b=>{
+            b.querySelector('b')!.textContent=seen.has(b.dataset.id!)?'✓':'→'
+        })
+    }
+    progress()
+    let notice=0
+    function notify(text:string) {
+        clearTimeout(notice)
+        el('toast').textContent=text
+        el('toast').hidden=false
+        notice=window.setTimeout(()=>{el('toast').hidden=true},2350)
+    }
+    const player={...lobby}
+    const elevator=makeLift()
+    let readingDesk=false,fromArchive=false,archivePosition=0
+    const benchRadius=.36
+    const hitsBench=(x:number,z:number)=>
+        !!env.colliders?.some(([bx,bz,bw,bd])=>
+            Math.abs(x-bx)<=bw*.5+benchRadius && Math.abs(z-bz)<=bd*.5+benchRadius
+        )
+    const nav=navigatorGrid((x,z,burst)=>canStand(x,z,burst)&&!hitsBench(x,z))
+    const guide=deckGuide(T,scene,deckHeight)
+    const destinations:Record<string,{arrival:number[];title:string;accent:string}>={
+        ...Object.fromEntries(rooms.map(r=>[r.id,{...stations[r.id],title:r.title,accent:r.accent}])),
+        lift:{...lift,title:'观景升降梯',accent:'#ffca71'},
+        library:{...library,title:'作品档案',accent:'#8aeaff'},
+        lobby:{arrival:[lobby.x,lobby.z],title:'中央大厅',accent:'#ffffff'}
+    }
+    let walking=false,tracked='',path:Point[]=[],pathStamp=''
+    function routeStyle(walk:boolean) {
+        walking=walk
+        button('instant').setAttribute('aria-pressed',String(!walk))
+        button('walking').setAttribute('aria-pressed',String(walk))
+        el('mapHelp').textContent=walk?'选择目的地，跟随地面箭头步行。':'白色箭头是你的位置，选择目的地即可快速前往。'
+    }
+    function track(id:string) {
+        tracked=id
+        button('tracking').hidden=!id
+        button('stopGuide').hidden=!id
+        path=[];pathStamp=''
+        guide.arrows.count=0
+        if(menu.open)drawMap(el('map'),player,player.yaw,rooms,true,path)
+    }
+    button('instant').onclick=()=>routeStyle(false)
+    button('walking').onclick=()=>routeStyle(true)
+    button('stopGuide').onclick=button('tracking').onclick=()=>track('')
+    function updateGuide(nearby:string){
+        if(!tracked||elevator.moving)return
+        const upstairs=elevator.upper
+        const dest=destinations[tracked]
+        const [x,z]=dest.arrival
+        const goal=upstairs?lift:{x,z}
+        const gap=distance(player,goal)
+        const arrived=!upstairs && ((gap<1.55 && (nearby===tracked||tracked==='lobby')) ||
+            (tracked===nearby && (tracked==='lift'||tracked==='library')))
+        if(arrived) {
+            if(!nearby)notify('已到达 · '+dest.title)
+            track('');return
+        }
+        const stamp=tracked+String(burstPose())+String(upstairs)
+        if(!path.length||pathStamp!==stamp||distance(path[0],player)>1){
+            pathStamp=stamp
+            path=upstairs?[{...player},goal]:nav.route(player,goal,burstPose())
+            if(!path.length){
+                track('');notify('请先走到开阔处，再开启导航');return
+            }
+            guide.trace(path,upstairs,dest.accent)
+        }
+        const ahead=path[1]
+        let left=distance(player,ahead)
+        for(let i=2;i<path.length;i++)left+=distance(path[i-1],path[i])
+        const face=!upstairs&&gap<1.55&&(stations[tracked]||(tracked==='library'?library:null))
+        const toward=face||ahead
+        const label=upstairs?'回到升降梯':dest.title
+        const heading=Math.atan2(toward.x-player.x,player.z-toward.z)+player.yaw
+        el('bearing').style.transform='rotate('+heading+'rad)'
+        const status=face?'转向展品':upstairs&&nearby==='lift'?'乘梯下行':Math.ceil(left)+' m'
+        const next=label+' · '+status
+        if(el('distance').textContent!==next)el('distance').textContent=next
+    }
+    let mode:'start'|'walk'|'inspect'='start'
+    let locationId='', near='', lastGuide=0, foot=0, gait=0, sway=0
+    let target:Room, orbitYaw=0, orbitPitch=0, zoom=1, zoomGoal=1
+    let opened='', changing=false, interacted=false, snapFocus=true
+    let elevation=0,verticalSpeed=0,panX=0,panY=0
+    let centerX=.071,centerY=.053
+    const album=albumViewer(base,leaveInspect,()=>canvas.focus({preventScroll:true}))
+    const photos=photography(world,canvas,collection.picture,()=>{
+        if(menu.open)menu.close()
+        if(mode==='inspect')leaveInspect()
+        setHover(false)
+        inputControl.clear()
+    },()=>jump('photo'),notify)
+    const state=()=>menu.open?'menu':album.open?'album':photos.preview?'proof':mode
 
-    let rawRooms = JSON.parse(data.textContent || "[]") as WorldRoom[] | Record<string, WorldRoom> | string;
-    if (typeof rawRooms === "string") rawRooms = JSON.parse(rawRooms) as WorldRoom[] | Record<string, WorldRoom>;
-    const rooms = (Array.isArray(rawRooms) ? rawRooms : Object.values(rawRooms)).map((room) => ({
-        ...room,
-        exhibits: Array.isArray(room.exhibits) ? room.exhibits : Object.values(room.exhibits || {}),
-    })) as WorldRoom[];
-    if (!rooms.length) return;
-    const base = new URL(shell.dataset.base || "/", location.href);
-    const basePath = base.pathname.replace(/\/$/, "");
-    const assetUrl = (path: string) => {
-        if (/^(?:https?:|data:|blob:)/.test(path)) return path;
-        const relativePath = path.startsWith(`${basePath}/`) ? path.slice(basePath.length + 1) : path.replace(/^\/+/, "");
-        return new URL(relativePath, base).href;
-    };
-    const threeUrl = assetUrl("vendor/three/three.module.js");
-    const loaderUrl = assetUrl("vendor/three/GLTFLoader.js");
-    const [THREE, loaderModule] = await Promise.all([import(threeUrl) as Promise<Three>, import(loaderUrl) as Promise<Three>]);
-    const { GLTFLoader } = loaderModule;
+    // 3D raycast picking for walk mode (supports userData.exhibitId + registered exhibit roots).
+    const raycaster=new T.Raycaster()
+    const ndc=new T.Vector2()
+    const invMatrix=new T.Matrix4()
+    const localRay=new T.Ray()
+    const hitPoint=new T.Vector3()
+    const scratchHits:any[]=[]
+    let pickables:Array<{root:any;id:string}>=[]
+    let pickChildCount=-1,pickLoadedSize=-1,lastHoverCheck=0,hovered=false
+    function setHover(next:boolean){
+        if(hovered===next)return
+        hovered=next
+        canvas.classList.toggle('canvas-hover',next)
+    }
+    function taggedExhibitId(obj:any):string{
+        for(let cur=obj;cur;cur=cur.parent){
+            const id=cur.userData?.exhibitId
+            if(typeof id==='string'&&Object.hasOwn(byId,id))return id
+        }
+        return ''
+    }
+    function refreshPickables(){
+        if(scene.children.length===pickChildCount&&collection.loaded.size===pickLoadedSize)return
+        pickChildCount=scene.children.length
+        pickLoadedSize=collection.loaded.size
+        const loadedMap=new Map<any,string>()
+        for(const [key,root] of collection.loaded){
+            const id=modelToRoom[key]
+            if(id&&root)loadedMap.set(root,id)
+        }
+        const found:Array<{root:any;id:string}>=[]
+        const seenRoots=new Set<any>()
+        for(const child of scene.children){
+            if(!child||child===kit.car)continue
+            let id=taggedExhibitId(child)||loadedMap.get(child)||''
+            if(!id&&child.isGroup&&!baseChildren.has(child)){
+                let best='',bestDist=.25
+                for(const r of rooms){
+                    const s=stations[r.id]
+                    const d=Math.hypot(child.position.x-s.x,child.position.z-s.z)
+                    if(d<bestDist){bestDist=d;best=r.id}
+                }
+                id=best
+            }
+            if(id&&!seenRoots.has(child)){
+                seenRoots.add(child)
+                found.push({root:child,id})
+            }
+        }
+        for(const [root,id] of loadedMap){
+            if(!seenRoots.has(root)){
+                seenRoots.add(root)
+                found.push({root,id})
+            }
+        }
+        pickables=found
+    }
+    function meshHitDistance(mesh:any,maxDist:number):number{
+        if(!mesh.isMesh||!mesh.visible||!mesh.geometry)return Infinity
+        if((mesh.layers.mask&1)===0||mesh.renderOrder===2)return Infinity
+        const geo=mesh.geometry
+        const triCount=geo.index?geo.index.count/3:(geo.attributes.position?.count||0)/3
+        if(!mesh.isInstancedMesh&&triCount>6000){
+            if(!geo.boundingBox)geo.computeBoundingBox()
+            if(!geo.boundingBox)return Infinity
+            invMatrix.copy(mesh.matrixWorld).invert()
+            localRay.copy(raycaster.ray).applyMatrix4(invMatrix)
+            if(geo.boundingBox.containsPoint(localRay.origin))return Infinity
+            if(!localRay.intersectBox(geo.boundingBox,hitPoint))return Infinity
+            hitPoint.applyMatrix4(mesh.matrixWorld)
+            const d=raycaster.ray.origin.distanceTo(hitPoint)
+            return d<=maxDist?d:Infinity
+        }
+        scratchHits.length=0
+        raycaster.far=maxDist
+        raycaster.intersectObject(mesh,false,scratchHits)
+        raycaster.far=Infinity
+        return scratchHits.length?scratchHits[0].distance:Infinity
+    }
+    function pickExhibitAt(clientX:number,clientY:number):string{
+        if(mode!=='walk'||menu.open||album.open||photos.active||photos.preview||elevator.moving)return ''
+        if(document.pointerLockElement===canvas)return ''
+        const rect=canvas.getBoundingClientRect()
+        if(rect.width<=0||rect.height<=0)return ''
+        ndc.set(((clientX-rect.left)/rect.width)*2-1,-((clientY-rect.top)/rect.height)*2+1)
+        raycaster.setFromCamera(ndc,camera)
+        refreshPickables()
+        let bestId='',bestDist=34
+        for(const item of pickables){
+            if(!item.root.visible)continue
+            const stack:any[]=[item.root]
+            while(stack.length){
+                const node=stack.pop()
+                if(!node||!node.visible)continue
+                if(node.isMesh){
+                    const d=meshHitDistance(node,bestDist)
+                    if(d<bestDist){
+                        bestDist=d
+                        bestId=taggedExhibitId(node)||item.id
+                    }
+                }
+                if(node.children?.length){
+                    for(let i=0;i<node.children.length;i++)stack.push(node.children[i])
+                }
+            }
+        }
+        if(!bestId)return ''
+        // Reject exhibits occluded by solid interior architecture walls/towers.
+        raycaster.far=Math.max(.05,bestDist-.15)
+        for(let i=0;i<occluders.length;i++){
+            const wall=occluders[i]
+            if(!wall.visible||wall.parent&&!wall.parent.visible)continue
+            scratchHits.length=0
+            raycaster.intersectObject(wall,false,scratchHits)
+            if(scratchHits.length){
+                raycaster.far=Infinity
+                return ''
+            }
+        }
+        raycaster.far=Infinity
+        return bestId
+    }
+    function handleHover(x:number,y:number){
+        if(x<0||y<0||mode!=='walk'||menu.open||album.open||photos.active||photos.preview||elevator.moving){
+            setHover(false);return
+        }
+        const now=performance.now()
+        if(now-lastHoverCheck<65)return
+        lastHoverCheck=now
+        setHover(Boolean(pickExhibitAt(x,y)))
+    }
+    function handlePick(x:number,y:number){
+        const id=pickExhibitAt(x,y)
+        if(!id)return
+        setHover(false)
+        inspectRoom(id)
+    }
 
-    const ui = {
-        start: shell.querySelector<HTMLButtonElement>("[data-world-start]"),
-        startScreen: shell.querySelector<HTMLElement>("[data-world-start-screen]"),
-        status: shell.querySelector<HTMLElement>("[data-world-status]"),
-        roomTitle: shell.querySelector<HTMLElement>("[data-world-room-title]"),
-        roomDescription: shell.querySelector<HTMLElement>("[data-world-room-description]"),
-        hint: shell.querySelector<HTMLElement>("[data-world-hint]"),
-        loader: shell.querySelector<HTMLElement>("[data-world-loader]"),
-        loaderText: shell.querySelector<HTMLElement>("[data-world-loader-text]"),
-        roomButtons: [...shell.querySelectorAll<HTMLButtonElement>("[data-world-room]")],
-        stick: shell.querySelector<HTMLElement>("[data-world-stick]"),
-        stickKnob: shell.querySelector<HTMLElement>("[data-world-stick-knob]"),
-    };
+    const inputControl=controls(canvas,el('joystick'),state,rotate,resizeOrbit,shortcut,pan,{
+        pick:handlePick,hover:handleHover
+    })
+    function setMode(next:typeof mode) {
+        if(album.open)album.close()
+        if(photos.active||photos.preview)photos.close()
+        mode=next
+        world.dataset.mode=next
+        world.classList.remove('clean')
+        setHover(false)
+        inputControl.clear()
+        if(next!=='walk')inputControl.unlock()
+        canvas.focus({preventScroll:true})
+    }
+    function rotate(dx:number,dy:number){
+        const factor=input('sense').valueAsNumber
+        if(mode==='inspect'){
+            orbitYaw-=dx*.006*factor
+            orbitPitch=clamp(orbitPitch+dy*.005*factor,-.45,1.37)
+        }else if(mode==='walk'){
+            player.yaw-=dx*(document.pointerLockElement===canvas?.00245:.0043)*factor
+            player.pitch=clamp(player.pitch-dy*.00355*factor,-1.38,1.47)
+        }
+    }
+    function pan(dx:number,dy:number) {
+        if(mode!=='inspect')return
+        panX=clamp(panX+dx*zoomGoal/canvas.clientWidth,-.55,.55)
+        panY=clamp(panY-dy*zoomGoal/canvas.clientHeight,-.55,.55)
+    }
+    function resizeOrbit(factor:number,x?:number,y?:number) {
+        const next=clamp(zoomGoal*factor,.115,1.4)
+        if(x!==undefined&&y!==undefined && next<zoomGoal) {
+            panX=clamp(panX+(x/canvas.clientWidth-.5-centerX)*(next-zoomGoal),-.55,.55)
+            panY=clamp(panY+(.5-y/canvas.clientHeight-centerY)*(next-zoomGoal),-.55,.55)
+        }else if(next>zoomGoal) {
+            const k=Math.max(0,1-next)/Math.max(.001,1-zoomGoal)
+            panX*=k;panY*=k
+        }
+        zoomGoal=next
+    }
+    function resetOrbit(){
+        const s=stations[target.id]
+        orbitYaw=Math.atan2(player.x-s.x,player.z-s.z)
+        orbitPitch=target.id==='freedom'?-.09:target.id==='starship'?.31:.21
+        zoomGoal=1;panX=panY=0
+    }
+    button('recenter').onclick=resetOrbit
+    function shortcut(code:string){
+        if(code==='enter'){if(!enter.disabled)enter.click();return}
+        if(code==='drag'){notify('按住鼠标拖动即可环顾');return}
+        if(menu.open){
+            if(code==='Escape'){
+                if(opened==='archive'&&archiveSearch&&document.activeElement===archiveSearch&&archiveSearch.value){
+                    archiveSearch.value=''
+                    filterArchive()
+                    return
+                }
+                back()
+            }
+            else if(code==='KeyM'||code==='KeyP')menu.close()
+            return
+        }
+        if(photos.preview){
+            if(code==='Escape'||code==='KeyC'||code==='KeyE')photos.close()
+            else if(code==='Space')photos.open()
+            return
+        }
+        if(mode==='walk' && code==='KeyC'){
+            if(photos.active)photos.close()
+            else photos.open()
+            return
+        }
+        if(photos.active){
+            if(code==='Space'){photos.shutter();return}
+            if(code==='Escape'){photos.close();return}
+            if(code==='KeyE'||code==='KeyH')return
+        }
+        if(album.open && code!=='KeyM'){album.shortcut(code);return}
+        if(code==='KeyH' && !isCompact()) {world.classList.toggle('clean');return}
+        if(code==='KeyM'){if(menu.open)menu.close();else openMenu('mapPage');return}
+        if(code==='Escape'||code==='KeyP'){
+            if(mode==='inspect')leaveInspect()
+            else openMenu('settings')
+        }
+        if(mode==='walk'&&code==='Space'&&!elevator.moving&&elevation===0&&verticalSpeed===0){
+            verticalSpeed=4.7
+        }
+        if(code==='KeyE')mode==='inspect'?leaveInspect():observe()
+        if(mode==='inspect'){
+            if(code==='KeyR')resetOrbit()
+            if(code==='Equal')resizeOrbit(.8)
+            if(code==='Minus')resizeOrbit(1.25)
+            if(code==='Space')action.click()
+        }
+    }
+    // Archive filter, search, card state & reader sticky progress controls (all optional DOM guarded).
+    type ArchiveCategory='hardware'|'ai'|'design'
+    const archiveCategoryByPost:Record<string,ArchiveCategory>={
+        'freedom-gundam-dev-process':'hardware',
+        'natural-selection-starship-dev-process':'hardware',
+        'arms-dev-process':'hardware',
+        'mimir-dev-process':'ai',
+        'mytime-dev-process':'ai',
+        'github-weekly-report':'ai',
+        'hot-hits-dev-process':'ai',
+        'obs-character-snap-demo':'ai',
+        'https-beitian-xhx.github.io-personal-webpage-p-paper-format-tool':'ai',
+        'ledger-app':'ai',
+        'bar-chart-race-template':'design',
+        'photo-journal-web':'design',
+        'none':'design',
+        'why-i-maintain-a-personal-website':'design'
+    }
+    const categoryKeywords:Record<ArchiveCategory,string>={
+        hardware:'3d 硬件 机械 模型 高达 星舰 机械臂',
+        ai:'ai 工程 工具 软件 研究 效率 自动化',
+        design:'视觉 随笔 摄影 设计 建站 动画'
+    }
+    const roomByArticle=new Map<string,Room>()
+    for(const r of rooms)if(r.article)roomByArticle.set(r.article,r)
+    function resolveArchiveCategory(post:Post,room?:Room):ArchiveCategory{
+        if(Object.hasOwn(archiveCategoryByPost,post.id))return archiveCategoryByPost[post.id]
+        if(room&&['freedom','starship','arms','models','whale'].includes(room.id))return 'hardware'
+        if(room&&['race','photo','essay','homepage'].includes(room.id))return 'design'
+        return 'ai'
+    }
+    const menuEyebrow=menu.querySelector<HTMLElement>('header .eyebrow')
+    const defaultMenuEyebrow=menuEyebrow?.textContent||'BEITIAN　 /　 ORBITAL GALLERY'
+    const archiveFilters=document.getElementById('archive-filters')
+    const archiveSearch=document.getElementById('archive-search') as HTMLInputElement | null
+    const archiveCount=document.getElementById('archive-count')
+    const archiveList=document.getElementById('archive-list')||el('archive')
+    const readerEl=document.getElementById('reader')
+    const readerBack=document.getElementById('reader-back') as HTMLButtonElement | null
+    const readerExhibit=document.getElementById('reader-exhibit') as HTMLButtonElement | null
+    const readerProgressBar=document.getElementById('reader-progress-bar')
+    let archiveEmpty=document.getElementById('archive-empty')
+    let archiveFilter:'all'|ArchiveCategory='all'
+    menu.tabIndex=-1
+    type ArchiveItem={entry:HTMLElement;post:Post;room?:Room;cat:ArchiveCategory;search:string}
+    const archiveItems:ArchiveItem[]=[]
+    for(const entry of archiveList.querySelectorAll<HTMLElement>('.archive-entry,.archive-card')){
+        const readBtns=[...entry.querySelectorAll<HTMLElement>('[data-post]')]
+        const postId=entry.dataset.postCard||entry.dataset.post||readBtns[0]?.dataset.post||''
+        const post=posts.find(p=>p.id===postId)
+        if(!post)continue
+        const room=roomByArticle.get(post.id)
+        const cat=resolveArchiveCategory(post,room)
+        entry.dataset.category=cat
+        if(room?.accent&&!entry.style.getPropertyValue('--accent'))entry.style.setProperty('--accent',room.accent)
+        for(const btn of readBtns){
+            btn.onclick=event=>{
+                event.stopPropagation()
+                read(post)
+            }
+        }
+        entry.addEventListener('click',event=>{
+            const hit=event.target instanceof Element?event.target.closest('button,a'):null
+            if(hit)return
+            read(post)
+        },pageSig)
+        for(const jumpBtn of entry.querySelectorAll<HTMLButtonElement>('[data-id]')){
+            const dest=jumpBtn.dataset.id
+            if(!dest)continue
+            jumpBtn.onclick=event=>{
+                event.stopPropagation()
+                routeTo(dest)
+            }
+        }
+        const search=[
+            post.title,post.summary,post.date,post.id,
+            room?.number,room?.title,room?.name,room?.code,
+            categoryKeywords[cat]
+        ].filter(Boolean).join(' ').toLowerCase()
+        archiveItems.push({entry,post,room,cat,search})
+    }
+    function syncArchiveCards(){
+        for(const item of archiveItems){
+            const isRead=readPosts.has(item.post.id)
+            const isVisited=!!(item.room&&seen.has(item.room.id))
+            item.entry.classList.toggle('is-read',isRead)
+            item.entry.classList.toggle('is-visited',isVisited)
+            item.entry.dataset.read=String(isRead)
+            item.entry.dataset.visited=String(isVisited)
+            const statusEl=item.entry.querySelector<HTMLElement>('[data-archive-status],.archive-status')
+            if(statusEl){
+                const text=isRead?'已阅':isVisited?'已到访':''
+                statusEl.textContent=text
+                statusEl.hidden=!text
+            }
+        }
+    }
+    function filterArchive(){
+        const query=(archiveSearch?.value||'').trim().toLowerCase()
+        const terms=query?query.split(/\s+/).filter(Boolean):[]
+        let shown=0
+        for(const item of archiveItems){
+            const matchCat=archiveFilter==='all'||item.cat===archiveFilter
+            const matchQuery=!terms.length||terms.every(term=>item.search.includes(term))
+            const visible=matchCat&&matchQuery
+            item.entry.hidden=!visible
+            if(visible)shown++
+        }
+        if(archiveFilters){
+            for(const chip of archiveFilters.querySelectorAll<HTMLButtonElement>('[data-filter]')){
+                const active=chip.dataset.filter===archiveFilter
+                chip.classList.toggle('is-active',active)
+                chip.setAttribute('aria-pressed',String(active))
+            }
+        }
+        if(archiveCount){
+            const readSuffix=readPosts.size?` · 已阅 ${readPosts.size} 篇`:''
+            archiveCount.textContent=(archiveFilter==='all'&&!terms.length
+                ?`共 ${posts.length} 篇`
+                :`匹配 ${shown} / ${posts.length} 篇`)+readSuffix
+        }
+        if(!archiveEmpty&&shown===0){
+            archiveEmpty=document.createElement('p')
+            archiveEmpty.id='archive-empty'
+            archiveEmpty.className='archive-empty'
+            archiveEmpty.setAttribute('role','status')
+            archiveEmpty.textContent='未找到匹配的作品，可切换分类或按 Esc 清空关键词。'
+            archiveList.append(archiveEmpty)
+        }
+        if(archiveEmpty)archiveEmpty.hidden=shown>0
+    }
+    if(archiveFilters){
+        archiveFilters.addEventListener('click',event=>{
+            const chip=event.target instanceof Element?event.target.closest<HTMLButtonElement>('[data-filter]'):null
+            const next=chip?.dataset.filter
+            if(next==='all'||next==='hardware'||next==='ai'||next==='design'){
+                archiveFilter=next
+                filterArchive()
+            }
+        },pageSig)
+    }
+    if(archiveSearch){
+        archiveSearch.addEventListener('input',filterArchive,pageSig)
+        archiveSearch.addEventListener('search',filterArchive,pageSig)
+    }
+    syncArchiveCards()
+    filterArchive()
+    function updateReaderProgress(){
+        if(!readerProgressBar)return
+        if(!menu.open||opened!=='reader'){
+            readerProgressBar.style.width='0%'
+            return
+        }
+        const scroller=readerEl&&readerEl.scrollHeight>readerEl.clientHeight+2?readerEl:menu
+        const max=scroller.scrollHeight-scroller.clientHeight
+        const ratio=max>0?clamp(scroller.scrollTop/max,0,1):0
+        readerProgressBar.style.width=(ratio*100).toFixed(2)+'%'
+    }
+    menu.addEventListener('scroll',updateReaderProgress,{passive:true,signal:pageAbort.signal})
+    if(readerEl)readerEl.addEventListener('scroll',updateReaderProgress,{passive:true,signal:pageAbort.signal})
+    if(readerBack)readerBack.onclick=back
+    function openMenu(page:string){
+        if(album.open)album.pause()
+        setHover(false)
+        inputControl.unlock()
+        inputControl.clear()
+        world.classList.remove('clean')
+        opened=page
+        menu.dataset.page=page
+        if(menuEyebrow){
+            menuEyebrow.textContent=page==='archive'||page==='reader'?'BEITIAN　 /　 ORBITAL ARCHIVE':defaultMenuEyebrow
+        }
+        el('menuTitle').textContent=page==='mapPage'?'展馆地图':page==='settings'?'暂停游览':page==='reader'?'馆内阅读':archiveCount?'作品档案':'作品档案 · '+posts.length
+        for(const id of ['mapPage','settings','archive','reader'])el(id).hidden=id!==page
+        if(page==='mapPage'){
+            drawMap(el('map'),player,player.yaw,rooms,true,path)
+            el('routes').scrollTop=0
+        }else if(page==='archive'){
+            if(!menu.open&&archiveSearch&&archiveSearch.value)archiveSearch.value=''
+            syncArchiveCards()
+            filterArchive()
+        }
+        if(!menu.open)menu.showModal()
+        button('close').setAttribute('aria-label',page==='reader'?(fromArchive?'返回作品档案':'返回展台'):'关闭')
+        menu.scrollTop=0
+        if(readerEl)readerEl.scrollTop=0
+        updateReaderProgress()
+        // Move initial dialog focus off the top-right close button to avoid a harsh yellow box.
+        // Defer search focus one frame so opening via KeyE never types "e" into #archive-search.
+        menu.focus({preventScroll:true})
+        if(page==='archive'&&archiveSearch&&!isCompact()){
+            requestAnimationFrame(()=>{
+                if(menu.open&&opened==='archive'&&archiveSearch&&!isCompact()){
+                    archiveSearch.focus({preventScroll:true})
+                }
+            })
+        }
+    }
+    function read(post:Post){
+        fromArchive=menu.open&&opened==='archive'
+        if(fromArchive)archivePosition=menu.scrollTop
+        if(!readPosts.has(post.id)){
+            readPosts.add(post.id)
+            save()
+            syncArchiveCards()
+            filterArchive()
+        }
+        renderPost(post,base,id=>jump(Object.hasOwn(destinations,id)?id:'lobby'))
+        const backText=fromArchive?'返回作品档案':'返回展台'
+        button('storyEnd').textContent=backText
+        if(readerBack)readerBack.textContent='← '+backText
+        if(readerExhibit){
+            const room=roomByArticle.get(post.id)
+            readerExhibit.hidden=!room
+            if(room){
+                readerExhibit.textContent='去 '+room.number+' '+room.title+' ↗'
+                readerExhibit.style.setProperty('--accent',room.accent)
+                readerExhibit.onclick=()=>jump(room.id)
+            }else{
+                readerExhibit.onclick=null
+            }
+        }
+        openMenu('reader')
+        requestAnimationFrame(updateReaderProgress)
+    }
+    button('storyEnd').onclick=back
+    function back(){
+        if(opened==='reader'&&fromArchive){
+            openMenu('archive')
+            menu.scrollTop=archivePosition
+            return
+        }
+        if(opened==='archive'&&mode==='walk'&&!readingDesk)openMenu('settings')
+        else menu.close()
+        readingDesk=false
+    }
+    button('mapButton').onclick=button('radar').onclick=()=>openMenu('mapPage')
+    button('pauseButton').onclick=()=>openMenu('settings')
+    button('library').onclick=button('openArchive').onclick=()=>openMenu('archive')
+    button('close').onclick=back
+    button('resume').onclick=()=>menu.close()
+    menu.oncancel=e=>{e.preventDefault();back()}
+    menu.onclose=()=>{readingDesk=false;inputControl.clear();canvas.focus({preventScroll:true})}
+    quality.onchange=()=>{view.quality(quality.value);save()}
+    input('bob').onchange=input('sense').onchange=save
+    input('sound').onchange=()=>{sound.enable();sound.hit(true);save()}
+    button('fullscreen').hidden=!document.fullscreenEnabled
+    button('fullscreen').onclick=async()=>{
+        try{
+            if(document.fullscreenElement)await document.exitFullscreen()
+            else await document.documentElement.requestFullscreen()
+        }catch{button('fullscreen').textContent='全屏不可用'}
+    }
+    document.addEventListener('fullscreenchange',()=>{
+        button('fullscreen').textContent=document.fullscreenElement?'退出全屏':'全屏'
+    },pageSig)
+    compactMedia.addEventListener('change',()=>{
+        if(isCompact()){
+            world.classList.remove('clean')
+            setHover(false)
+        }
+    },pageSig)
+    function fade(){
+        if(!reduced)el('cut').animate([{opacity:.84},{opacity:0}],{duration:370,easing:'ease-out'})
+    }
+    function jump(id:string) {
+        if(menu.open)menu.close()
+        setMode('walk')
+        track('')
+        elevator.reset();kit.car.position.y=0
+        const s=stations[id]
+        if(id==='lift'||id==='library'){
+            const [x,z]=(id==='lift'?lift:library).arrival
+            Object.assign(player,{x,z,yaw:id==='lift'?0:Math.PI,pitch:id==='lift'?.045:.105})
+        }else if(s){
+            Object.assign(player,{x:s.arrival[0],z:s.arrival[1],yaw:s.yaw,pitch:s.pitch})
+            const name=byId[id].model
+            if(name)void collection.ensure(name)
+        }else Object.assign(player,lobby)
+        locationId='';near='';foot=gait=sway=elevation=verticalSpeed=0
+        snapFocus=true
+        sound.hit(true); fade()
+        updateHUD()
+    }
+    const map=el<HTMLCanvasElement>('map')
+    map.onpointermove=e=>{map.style.cursor=mapTarget(map,e)?'pointer':''}
+    map.onclick=e=>{
+        const id=mapTarget(map,e)
+        if(id)routeTo(id)
+    }
+    for(const b of menu.querySelectorAll<HTMLButtonElement>('#mapPage [data-id]'))b.onclick=()=>routeTo(b.dataset.id!)
+    function routeTo(id:string){
+        if(!walking||opened==='archive'){
+            const photographing=photos.active
+            jump(id)
+            if(photographing)photos.open()
+            return
+        }
+        if(mode==='inspect')leaveInspect()
+        menu.close()
+        track(id)
+        updateHUD()
+    }
+    function inspectRoom(id:string){
+        const room=byId[id]
+        if(!room)return
+        if(room.model&&!collection.loaded.has(room.model)){
+            void collection.ensure(room.model)
+            notify('正在载入 '+room.name)
+            return
+        }
+        target=room
+        if(tracked===id)track('')
+        setMode('inspect')
+        resetOrbit();zoom=1
+        world.style.setProperty('--accent',target.accent)
+        el('inspectTitle').textContent=target.name
+        el('inspectCode').textContent=target.number+'  /  '+target.code
+        el('caption').textContent=target.caption
+        action.textContent=collection.label(target)
+        const post=posts.find(p=>p.id===target.article)
+        album.prepare(target,post)
+        button('viewShot').hidden=target.id!=='photo'||!photos.available
+        el('article').hidden=!post
+        button('article').onclick=post?()=>read(post):null
+        el('demo').hidden=!target.demo
+        if(target.demo)el<HTMLAnchorElement>('demo').href=target.demo
+        button('openArchive').hidden=target.id!=='mimir'
+        if(!seen.has(id)){
+            seen.add(id); save(); progress()
+            if(seen.size===rooms.length)notify('已集齐 '+rooms.length+' 件展品'+(isCompact()?'':' · 按 H 隐藏界面取景'))
+        }
+        sound.hit(true);fade()
+    }
+    function observe(){
+        if(!near||mode!=='walk')return
+        if(near==='lift'){
+            if(elevator.request(player,reduced)){
+                inputControl.clear()
+                elevation=verticalSpeed=0
+                interact.hidden=true
+                sound.hit(true)
+                if(reduced)fade()
+                canvas.focus({preventScroll:true})
+            }
+            return
+        }
+        if(near==='library'){
+            readingDesk=true
+            openMenu('archive')
+            return
+        }
+        inspectRoom(near)
+    }
+    function leaveInspect(){
+        setMode('walk');locationId='';updateHUD();sound.hit(true);fade()
+    }
+    button('return').onclick=leaveInspect
+    button('hop').onclick=()=>{shortcut('Space');canvas.focus({preventScroll:true})}
+    button('out').onclick=()=>resizeOrbit(1.25)
+    button('in').onclick=()=>resizeOrbit(.8)
+    interact.onclick=observe
+    action.onclick=async()=>{
+        if(changing)return
+        if(target.id==='photo'){photos.open();return}
+        changing=true;action.disabled=true
+        const room=target
+        action.textContent='切换中…'
+        try{
+            sound.hit(true)
+            await collection.activate(room)
+            if(room.id==='freedom'&&!elevator.upper&&!elevator.moving)clearPose(player,burstPose())
+        }finally{
+            changing=false;action.disabled=false
+            action.textContent=collection.label(target)
+            canvas.focus({preventScroll:true})
+        }
+    }
+    function updateHUD(){
+        const current=locationOf(player)
+        const ride=atLift(player) && (!elevator.upper || player.z<=lift.z+1.42)
+        const id=elevator.moving?'':ride?'lift':atLibrary(player,player.yaw)?'library':nearExhibit(player,player.yaw)
+        if(locationId!==current){
+            locationId=current
+            const r=byId[current]
+            el('location').textContent=r?r.title:'中央大厅'
+            el('sector').textContent=r?r.number+' / '+r.code:'00 / CENTRAL DECK'
+            world.style.setProperty('--accent',r?.accent||'#ffae47')
+            const model=r?.model
+            if(model&&!collection.failed.has(model))void collection.ensure(model)
+        }
+        const display=elevator.moving?'升降梯 · '+elevator.height.toFixed(1)+' m':elevator.upper?'高架步道 · 12.8 m':byId[current]?.title||'中央大厅'
+        if(el('location').textContent!==display)el('location').textContent=display
+        near=id
+        interact.hidden=!id
+        const active=byId[id]
+        const file=active?.model
+        const failed=file&&collection.failed.has(file)
+        if(id==='lift'||id==='library'){
+            const label=id==='library'?'查阅作品档案 · '+posts.length:elevator.upper?'乘梯回到地面':'乘梯升至 12.8 米'
+            const span=interact.querySelector('span')!
+            if(span.textContent!==label)span.textContent=label
+        }else if(active) {
+            const label=(failed?'重新载入 ':file&&!collection.loaded.has(file)?'载入中 · ':'观察 ')+active.name
+            const span=interact.querySelector('span')!
+            if(span.textContent!==label)span.textContent=label
+        }
+        const loading=el('loading')
+        const local=byId[current]?.model
+        const message=local&&collection.failed.has(local)&&!id?'展品载入失败，靠近展台按 E 重试':''
+        if(loading.textContent!==message)loading.textContent=message
+        loading.hidden=!message
+        updateGuide(id)
+        drawMap(el('mini'),player,player.yaw,rooms,false,path)
+    }
+    enter.onclick=()=>{
+        if(enter.disabled)return
+        sound.enable()
+        jump('lobby')
+        lastGuide=performance.now()
+        if(!isCompact())notify('鼠标拖动环顾 · F 锁定视角')
+    }
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#050914");
-    scene.fog = new THREE.FogExp2("#050914", 0.006);
-    const camera = new THREE.PerspectiveCamera(68, 1, 0.1, 420);
-    camera.rotation.order = "YXZ";
-    camera.position.set(0, 1.7, 18);
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    const toTarget=new T.Vector3()
+    function placeCamera(dt:number,t:number) {
+        const portrait=camera.aspect<.88
+        camera.clearViewOffset()
+        camera.fov=portrait?78:64
+        if(mode==='start'){
+            const pan=reduced?0:Math.sin(t*.12)*.5
+            if(portrait){
+                camera.position.set(-2+pan,1.33,12.29)
+                camera.rotation.set(.045,-.082,0)
+            }else{
+                camera.position.set(-7.6+pan,1.44,8.8)
+                camera.rotation.set(.263,-.36+Math.atan(.235*camera.aspect),0)
+            }
+        }else if(mode==='walk'){
+            const prevX=player.x, prevZ=player.z
+            let dist=inputControl.tick(player,dt,elevator.upper,elevator.moving,burstPose())
+            if(!elevator.upper&&!elevator.moving&&env.colliders?.length&&hitsBench(player.x,player.z)){
+                if(!hitsBench(player.x,prevZ))player.z=prevZ
+                else if(!hitsBench(prevX,player.z))player.x=prevX
+                else if(!hitsBench(prevX,prevZ)){player.x=prevX;player.z=prevZ}
+                dist=Math.hypot(player.x-prevX,player.z-prevZ)
+            }
+            if(elevator.advance(player,dt)){
+                inputControl.clear()
+                sound.hit(true)
+                notify(elevator.upper?'往右走上步道，回到黄线内乘梯下行':'已回到地面')
+            }
+            kit.car.position.y=elevator.height
+            if(elevation>0 || verticalSpeed>0) {
+                verticalSpeed-=14*dt
+                elevation=Math.max(0,elevation+verticalSpeed*dt)
+                if(!elevation){verticalSpeed=0;foot=0;sound.hit()}
+            }else {foot+=dist;gait+=dist*3.7}
+            if(foot>.89) {sound.hit();foot%=.89}
+            sway=T.MathUtils.damp(sway,dist>0&&input('bob').checked?1:0,14,dt)
+            const level=elevator.height+(elevator.upper||elevator.moving?0:deckHeight(player.x,player.z))
+            camera.position.set(player.x,eye+level+elevation+Math.sin(gait*2)*.025*sway,player.z)
+            camera.rotation.set(player.pitch,player.yaw,Math.sin(gait)*.003*sway)
+            if(!interacted && t*1000-lastGuide>10500) {interacted=true;el('guide').style.opacity='.68'}
+        }else{
+            inputControl.tick(player,dt)
+            const s=stations[target.id]
+            zoom=T.MathUtils.damp(zoom,zoomGoal,16,dt)
+            const burst=target.id==='freedom'&&burstPose()
+            const f=frameExhibit(target.id,s,orbitYaw,orbitPitch,camera.aspect,zoom,burst)
+            camera.position.set(f.x,f.y,f.z)
+            toTarget.set(s.x,s.y,s.z)
+            camera.lookAt(toTarget)
+            camera.fov=f.fov
+            centerX=f.shiftX;centerY=f.shiftY
+            const w=canvas.clientWidth, hPx=canvas.clientHeight
+            camera.setViewOffset(w,hPx,-w*(centerX+panX/zoom),hPx*(centerY+panY/zoom),w,hPx)
+        }
+        kit.sightline(mode==='inspect'?target.id:'',camera)
+        camera.updateProjectionMatrix()
+    }
+    let last=performance.now(), lastHud=0, drawn=false, sampleTime=0, sampleCount=0, mainLoading=false
+    let baseFocusIntensity:number|null=null
+    const focusPosTarget=new T.Vector3()
+    const focusColorTarget=new T.Color()
+    const focusAccentScratch=new T.Color()
+    const focusPresets:Record<string,{pos:[number,number,number];color:string;scale:number}>={
+        freedom:{pos:[0,11.5,-5.5],color:'#ffe8cc',scale:1},
+        starship:{pos:[-25.5,8.2,-7.5],color:'#cde8ff',scale:1},
+        arms:{pos:[25.2,5.2,-9.2],color:'#ffebd2',scale:.9},
+        mimir:{pos:[-8,6.2,22.5],color:'#e8deff',scale:.9},
+        models:{pos:[6.8,4.4,6.6],color:'#f4f7fa',scale:1.05},
+        whale:{pos:[8,6.2,22.5],color:'#bfe6ff',scale:.95},
+        mytime:{pos:[-9.5,4.6,6.6],color:'#ffd9ad',scale:.95},
+        lobby:{pos:[0,6.5,7.5],color:'#ffebd4',scale:.85}
+    }
+    function updateFocusLight(dt:number){
+        const hallLights=scene.userData?.hallLights
+        const light=hallLights?.focusLight
+        if(!light||hallLights?.managedByRenderer)return
+        if(baseFocusIntensity===null){
+            const raw=typeof light.userData?.baseIntensity==='number'?light.userData.baseIntensity:light.intensity
+            baseFocusIntensity=raw>0?raw:1
+        }
+        const zone=mode==='inspect'&&target?target.id:mode==='start'?'freedom':(locationId||'lobby')
+        const preset=focusPresets[zone]
+        let scale=.85
+        if(preset){
+            focusPosTarget.set(preset.pos[0],preset.pos[1],preset.pos[2])
+            focusColorTarget.set(preset.color)
+            scale=preset.scale
+        }else if(zone in stations){
+            const s=stations[zone]
+            focusPosTarget.set(s.x,4.8,s.z+1.4)
+            focusColorTarget.set('#fff0dc')
+            const room=byId[zone]
+            if(room?.accent)focusColorTarget.lerp(focusAccentScratch.set(room.accent),.18)
+        }else{
+            focusPosTarget.set(0,6.5,7.5)
+            focusColorTarget.set('#ffebd4')
+        }
+        const goalIntensity=baseFocusIntensity*scale
+        if(snapFocus||reduced||dt<=0){
+            snapFocus=false
+            light.position.copy(focusPosTarget)
+            light.color.copy(focusColorTarget)
+            light.intensity=goalIntensity
+            return
+        }
+        const k=1-Math.exp(-3.6*dt)
+        light.position.lerp(focusPosTarget,k)
+        light.color.lerp(focusColorTarget,k)
+        light.intensity+=(goalIntensity-light.intensity)*k
+    }
+    input('fps').onchange=()=>{
+        el('rate').hidden=!input('fps').checked
+        sampleTime=sampleCount=0
+    }
+    function frame(t:number){
+        rafId=0
+        if(world.dataset.mode==='error'||contextLost)return
+        const elapsed=(t-last)*.001
+        last=t
+        if(mainLoading&&bootPercent<88){
+            setBoot(bootPercent+Math.min(.08,Math.max(0,elapsed))*18)
+        }
+        if(menu.open||document.hidden||album.open||photos.preview){
+            if(menu.open&&view.invalidated&&!album.open&&!photos.preview&&!document.hidden){
+                placeCamera(0,t*.001)
+                view.render(0,false)
+            }
+            rafId=requestAnimationFrame(frame)
+            return
+        }
+        const dt=clamp(elapsed,0,.095)
+        placeCamera(dt,t*.001)
+        if(mode==='walk'&&t-lastHud>60){
+            updateHUD()
+            lastHud=t
+        }
+        if(mode==='inspect'&&!changing&&target.id==='mytime'){
+            const label=collection.label(target)
+            if(action.textContent!==label)action.textContent=label
+        }
+        guide.arrows.visible=mode==='walk'&&!photos.active&&!elevator.moving&&!world.classList.contains('clean')
+        collection.tick(dt,camera,mode==='start')
+        env.tick(t*.001,dt,mode==='start')
+        updateFocusLight(dt)
+        if(input('fps').checked&&elapsed>0&&elapsed<.5) {
+            sampleTime+=elapsed;sampleCount++
+            if(sampleTime>=1) {
+                el('rate').textContent=Math.round(sampleCount/sampleTime)+' FPS · '+canvas.width+' × '+canvas.height
+                sampleTime=sampleCount=0
+            }
+        }
+        view.render(elapsed,mode!=='start'&&!collection.pending.size&&elapsed<.4)
+        photos.expose()
+        if(!drawn && collection.loaded.has('freedom')) {
+            drawn=true
+            enter.disabled=false
+            enter.querySelector('span')!.textContent='开始游览'
+            setBoot(100,'展馆已就绪',{done:true,failed:false})
+        }
+        rafId=requestAnimationFrame(frame)
+    }
+    onContextRestored=()=>{
+        inputControl.clear()
+        view.quality(quality.value)
+        view.needShadow()
+        last=performance.now()
+        if(!rafId)rafId=requestAnimationFrame(frame)
+        notify('图形设备已恢复')
+    }
+    window.addEventListener('pagehide',event=>{
+        if(rafId){cancelAnimationFrame(rafId);rafId=0}
+        clearTimeout(notice)
+        album.pause()
+        setHover(false)
+        if(event.persisted){
+            inputControl.clear();inputControl.unlock()
+        }else{
+            onContextRestored=null
+            inputControl.dispose()
+            sound.dispose()
+            photos.dispose()
+            env.dispose()
+            archMats.dispose()
+            pageAbort.abort()
+        }
+    },pageSig)
+    window.addEventListener('pageshow',event=>{
+        if(!event.persisted||contextLost||world.dataset.mode==='error')return
+        last=performance.now()
+        if(!rafId)rafId=requestAnimationFrame(frame)
+    },pageSig)
+    const initial=new URLSearchParams(location.search).get('exhibit')||''
+    const initialModel=Object.hasOwn(byId,initial)?byId[initial].model||'':''
+    if(Object.hasOwn(destinations,initial)){
+        jump(initial)
+        lastGuide=performance.now()
+        window.addEventListener('pointerdown',sound.enable,{once:true,signal:pageAbort.signal})
+        window.addEventListener('keydown',sound.enable,{once:true,signal:pageAbort.signal})
+    }
+    function waitFrames(frames:number,minMs:number,signal:AbortSignal){
+        return new Promise<void>(resolve=>{
+            if(signal.aborted){resolve();return}
+            let left=frames,timerDone=false,rafDone=false,tid=0,rid=0
+            const finish=()=>{
+                if(signal.aborted||(timerDone&&rafDone)){
+                    clearTimeout(tid);cancelAnimationFrame(rid)
+                    signal.removeEventListener('abort',finish)
+                    resolve()
+                }
+            }
+            signal.addEventListener('abort',finish,{once:true})
+            tid=window.setTimeout(()=>{timerDone=true;finish()},minMs)
+            const step=()=>{
+                if(signal.aborted){finish();return}
+                if(--left<=0){rafDone=true;finish()}
+                else rid=requestAnimationFrame(step)
+            }
+            rid=requestAnimationFrame(step)
+        })
+    }
+    // Start rendering immediately so the orbital sky and hall architecture preview while GLBs stream.
+    setBoot(58,'正在载入主展品 · 自由高达…',{done:false,failed:false})
+    rafId=requestAnimationFrame(frame)
+    async function loadMain(){
+        if(mainLoading)return
+        mainLoading=true
+        if(bootRetry)bootRetry.disabled=true
+        setBoot(Math.max(58,bootPercent),'正在载入主展品 · 自由高达…',{done:false,failed:false})
+        const root=await collection.ensure('freedom')
+        mainLoading=false
+        if(bootRetry)bootRetry.disabled=false
+        if(root&&collection.loaded.has('freedom')){
+            setBoot(96,'正在渲染首帧…',{failed:false})
+            if(mode!=='start'){
+                drawn=true
+                enter.disabled=false
+                enter.querySelector('span')!.textContent='开始游览'
+                setBoot(100,'展馆已就绪',{done:true,failed:false})
+            }
+        }else{
+            setBoot(58,'主展品载入失败，可重试或直接入馆',{done:false,failed:true})
+            enter.disabled=false
+            enter.querySelector('span')!.textContent='进入展馆'
+        }
+    }
+    if(bootRetry)bootRetry.onclick=()=>{void loadMain()}
+    // Prioritize the deep-linked exhibit if any, otherwise load freedom.glb alone first.
+    if(initialModel&&initialModel!=='freedom'){
+        await collection.ensure(initialModel)
+        await waitFrames(3,120,pageAbort.signal)
+    }
+    await loadMain()
+    // Stagger heavy secondary GLBs one-by-one with frame breathers after boot settles
+    // to prevent concurrent meshopt decode + GPU upload freezes on first paint.
+    await waitFrames(3,280,pageAbort.signal)
+    const secondary=['ship','apollo','whale']
+    for(const key of secondary){
+        if(pageAbort.signal.aborted)break
+        if(collection.loaded.has(key)||collection.failed.has(key))continue
+        await collection.ensure(key)
+        await waitFrames(3,90,pageAbort.signal)
+    }
+}
 
-    const ambient = new THREE.HemisphereLight("#9bbcff", "#07101d", 1.35);
-    scene.add(ambient);
-    const key = new THREE.DirectionalLight("#dce9ff", 2.2);
-    key.position.set(20, 36, 14); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
-    key.shadow.camera.left = -120; key.shadow.camera.right = 120; key.shadow.camera.top = 120; key.shadow.camera.bottom = -120;
-    scene.add(key);
-
-    const makeMaterial = (color: string, emissive = color, opacity = 1) => new THREE.MeshStandardMaterial({ color, emissive, emissiveIntensity: opacity > .9 ? .2 : 1.8, transparent: opacity < 1, opacity, roughness: .58, metalness: .32 });
-    const floor = new THREE.Mesh(new THREE.CylinderGeometry(31, 31, .32, 96), makeMaterial("#101b31", "#0a1933", 1));
-    floor.position.y = -.18; floor.receiveShadow = true; scene.add(floor);
-    const floorRing = new THREE.Mesh(new THREE.TorusGeometry(26, .08, 8, 128), new THREE.MeshBasicMaterial({ color: "#67a6ff", transparent: true, opacity: .7 }));
-    floorRing.rotation.x = Math.PI / 2; floorRing.position.y = .04; scene.add(floorRing);
-    const centerBeacon = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 4.4, 9, 32), new THREE.MeshStandardMaterial({ color: "#17345b", emissive: "#4f9dff", emissiveIntensity: 1.4, transparent: true, opacity: .72, metalness: .6, roughness: .2 }));
-    centerBeacon.position.y = 4.5; centerBeacon.castShadow = true; scene.add(centerBeacon);
-    const beaconRing = new THREE.Mesh(new THREE.TorusGeometry(5.5, .08, 8, 64), new THREE.MeshBasicMaterial({ color: "#8bc2ff", transparent: true, opacity: .8 }));
-    beaconRing.rotation.x = Math.PI / 2; beaconRing.position.y = 5; scene.add(beaconRing);
-
-    const makeBox = (geometry: any, material: any, position: any, parent = scene) => { const mesh = new THREE.Mesh(geometry, material); mesh.position.copy(position); mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); return mesh; };
-    const makeLabel = (text: string, accent: string) => {
-        const c = document.createElement("canvas"); c.width = 1024; c.height = 192;
-        const ctx = c.getContext("2d")!; ctx.clearRect(0, 0, c.width, c.height); ctx.font = "700 56px 'Segoe UI', sans-serif"; ctx.fillStyle = accent; ctx.fillText(text, 40, 105);
-        const texture = new THREE.CanvasTexture(c); texture.colorSpace = THREE.SRGBColorSpace;
-        const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false })); sprite.scale.set(13, 2.45, 1); return sprite;
-    };
-
-    const layout = [
-        { x: 0, z: -88 }, { x: 76, z: -25 }, { x: 0, z: 78 }, { x: -76, z: -25 }, { x: 55, z: -78 },
-    ];
-    const roomNodes: RoomNode[] = [];
-    const portalMeshes: any[] = [];
-    const loader = new GLTFLoader();
-
-    const loadRoomModels = (node: RoomNode) => {
-        if (node.loaded || node.loading) return;
-        if (!node.models.length) { node.loaded = true; return; }
-        node.loading = true;
-        ui.loader?.removeAttribute("hidden");
-        ui.loaderText && (ui.loaderText.textContent = `载入 ${node.room.title}`);
-        let remaining = node.models.length;
-        const finish = () => { remaining -= 1; if (remaining <= 0) { node.loaded = true; node.loading = false; ui.loader?.setAttribute("hidden", ""); } };
-        node.models.forEach(({ exhibit, offsetX, targetHeight }) => {
-            loader.load(assetUrl(exhibit.model || ""), (gltf: any) => {
-                const object = gltf.scene;
-                object.traverse((item: any) => { if (item.isMesh) { item.castShadow = true; item.receiveShadow = true; } });
-                let box = new THREE.Box3().setFromObject(object); const size = box.getSize(new THREE.Vector3());
-                const scale = targetHeight / Math.max(size.y, .001); object.scale.setScalar(scale);
-                box = new THREE.Box3().setFromObject(object); const center = box.getCenter(new THREE.Vector3());
-                object.position.set(offsetX - center.x, .22 - box.min.y, -center.z);
-                node.group.add(object); finish();
-            }, undefined, () => { ui.loaderText && (ui.loaderText.textContent = `${exhibit.title} 加载失败`); finish(); });
-        });
-    };
-
-    rooms.forEach((room, index) => {
-        const point = layout[index] || { x: 0, z: 0 };
-        const position = new THREE.Vector3(point.x, 0, point.z);
-        const yaw = Math.atan2(-point.x, -point.z);
-        const group = new THREE.Group(); group.position.copy(position); group.rotation.y = yaw; scene.add(group);
-        const [bgA, bgB] = room.palette.split(",").map((v) => v.trim());
-        const wallMaterial = makeMaterial(bgA || "#10213c", bgB || room.accent, .9);
-        const trimMaterial = new THREE.MeshBasicMaterial({ color: room.accent, transparent: true, opacity: .8 });
-        makeBox(new THREE.BoxGeometry(46, .3, 34), wallMaterial, new THREE.Vector3(0, 0, 0), group);
-        makeBox(new THREE.BoxGeometry(46, 11, .25), wallMaterial, new THREE.Vector3(0, 5.5, -16), group);
-        makeBox(new THREE.BoxGeometry(.25, 11, 34), wallMaterial, new THREE.Vector3(-23, 5.5, 0), group);
-        makeBox(new THREE.BoxGeometry(.25, 11, 34), wallMaterial, new THREE.Vector3(23, 5.5, 0), group);
-        const roomRing = new THREE.Mesh(new THREE.TorusGeometry(19, .12, 8, 96), trimMaterial); roomRing.rotation.x = Math.PI / 2; roomRing.position.y = .08; group.add(roomRing);
-        const sign = makeLabel(`${room.number}  ${room.title}`, room.accent); sign.position.set(0, 8.8, -15.5); group.add(sign);
-        const portal = new THREE.Mesh(new THREE.BoxGeometry(11, 6, .35), new THREE.MeshBasicMaterial({ color: room.accent, transparent: true, opacity: .28 })); portal.position.set(0, 3, 15.8); portal.userData.roomId = room.id; group.add(portal); portalMeshes.push(portal);
-        const node: RoomNode = { room, position, yaw, group, loaded: false, loading: false, models: [] }; roomNodes.push(node);
-        const models = (room.exhibits || []).filter((exhibit) => exhibit.kind === "model" && exhibit.model);
-        node.models = models.map((exhibit, modelIndex) => ({ exhibit, offsetX: (modelIndex - (models.length - 1) / 2) * 10, targetHeight: room.id === "freedom" ? 13 : room.id === "models" ? (exhibit.title.includes("Apollo") ? 2.3 : 5) : 4 }));
-        const light = new THREE.PointLight(room.accent, 11, 42, 2); light.position.set(0, 8, 3); group.add(light);
-    });
-
-    const keys = new Set<string>(); let yaw = 0; let pitch = 0; let started = false; let last = performance.now();
-    const joystick = { x: 0, y: 0, active: false };
-    const requestLook = () => { try { const lockRequest = canvas.requestPointerLock?.(); if (lockRequest && typeof (lockRequest as Promise<void>).catch === "function") (lockRequest as Promise<void>).catch(() => undefined); } catch { /* pointer lock is optional */ } };
-    const setStarted = () => { started = true; ui.startScreen?.setAttribute("hidden", ""); ui.hint?.textContent && (ui.hint.textContent = "WASD 行走 · 鼠标观察 · 点击入口进入展厅"); canvas.focus(); requestLook(); };
-    ui.start?.addEventListener("click", setStarted);
-    canvas.addEventListener("click", () => { if (!started) setStarted(); else if (document.pointerLockElement !== canvas) requestLook(); });
-    window.addEventListener("keydown", (event) => { keys.add(event.key.toLowerCase()); if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(event.key.toLowerCase())) event.preventDefault(); });
-    window.addEventListener("keyup", (event) => keys.delete(event.key.toLowerCase()));
-    document.addEventListener("mousemove", (event) => { if (document.pointerLockElement !== canvas) return; yaw -= event.movementX * .0022; pitch = Math.max(-1.35, Math.min(1.35, pitch - event.movementY * .0018)); });
-
-    const teleport = (node: RoomNode) => { const inward = new THREE.Vector3(-node.position.x, 0, -node.position.z).normalize(); camera.position.copy(node.position).addScaledVector(inward, 12); camera.position.y = 1.7; yaw = Math.atan2(-inward.x, -inward.z); pitch = 0; updateRoomUI(node); loadRoomModels(node); };
-    const updateRoomUI = (node: RoomNode | null) => {
-        if (!node) { ui.status && (ui.status.textContent = "中央大厅"); ui.roomTitle && (ui.roomTitle.textContent = "作品宇宙中央大厅"); ui.roomDescription && (ui.roomDescription.textContent = "在大厅中自由行走，走向任意入口，进入作品的现场。再按 M 可查看空间地图。"); ui.roomButtons.forEach((button) => button.removeAttribute("aria-current")); return; }
-        ui.status && (ui.status.textContent = `${node.room.number} · ${node.room.title}`); ui.roomTitle && (ui.roomTitle.textContent = node.room.subtitle); ui.roomDescription && (ui.roomDescription.textContent = node.room.description); ui.roomButtons.forEach((button) => button.setAttribute("aria-current", String(button.dataset.worldRoom === node.room.id)));
-    };
-    ui.roomButtons.forEach((button) => button.addEventListener("click", () => { const node = roomNodes.find((item) => item.room.id === button.dataset.worldRoom); if (node) { setStarted(); teleport(node); } }));
-
-    const raycaster = new THREE.Raycaster(); const pointer = new THREE.Vector2();
-    canvas.addEventListener("pointerdown", (event) => { if (document.pointerLockElement === canvas) return; const rect = canvas.getBoundingClientRect(); pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1; pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1; raycaster.setFromCamera(pointer, camera); const hit = raycaster.intersectObjects(portalMeshes)[0]?.object; const node = roomNodes.find((item) => item.room.id === hit?.userData.roomId); if (node) teleport(node); });
-
-    const resize = () => { const rect = canvas.getBoundingClientRect(); renderer.setSize(rect.width, rect.height, false); camera.aspect = rect.width / Math.max(rect.height, 1); camera.updateProjectionMatrix(); }; window.addEventListener("resize", resize); resize();
-    const updateMovement = (dt: number) => {
-        const forward = (keys.has("w") || keys.has("arrowup") ? 1 : 0) - (keys.has("s") || keys.has("arrowdown") ? 1 : 0) + -joystick.y;
-        const side = (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0) + joystick.x;
-        const length = Math.hypot(forward, side); if (!length) return; const speed = (keys.has("shift") ? 12 : 7) * dt; const normF = forward / length; const normS = side / length;
-        camera.position.x += (Math.sin(yaw) * normF + Math.cos(yaw) * normS) * speed; camera.position.z += (-Math.cos(yaw) * normF + Math.sin(yaw) * normS) * speed;
-        camera.position.x = Math.max(-112, Math.min(112, camera.position.x)); camera.position.z = Math.max(-112, Math.min(112, camera.position.z));
-    };
-    let activeRoomId = "";
-    const animate = (now: number) => { const dt = Math.min(.05, (now - last) / 1000); last = now; updateMovement(dt); camera.rotation.set(pitch, yaw, 0); const nearest = roomNodes.find((node) => camera.position.distanceTo(node.position) < 25) || null; if ((nearest?.room.id || "") !== activeRoomId) { activeRoomId = nearest?.room.id || ""; updateRoomUI(nearest); } if (nearest) loadRoomModels(nearest); centerBeacon.rotation.y += dt * .3; beaconRing.rotation.z += dt * .45; renderer.render(scene, camera); requestAnimationFrame(animate); }; requestAnimationFrame(animate);
-    ui.stick?.addEventListener("pointerdown", (event) => { joystick.active = true; ui.stick?.setPointerCapture(event.pointerId); });
-    ui.stick?.addEventListener("pointermove", (event) => { if (!joystick.active || !ui.stick) return; const rect = ui.stick.getBoundingClientRect(); joystick.x = Math.max(-1, Math.min(1, (event.clientX - (rect.left + rect.width / 2)) / (rect.width * .38))); joystick.y = Math.max(-1, Math.min(1, (event.clientY - (rect.top + rect.height / 2)) / (rect.height * .38))); if (ui.stickKnob) ui.stickKnob.style.transform = `translate(${joystick.x * 35}px, ${joystick.y * 35}px)`; });
-    const releaseStick = () => { joystick.active = false; joystick.x = 0; joystick.y = 0; if (ui.stickKnob) ui.stickKnob.style.transform = "translate(0, 0)"; }; ui.stick?.addEventListener("pointerup", releaseStick); ui.stick?.addEventListener("pointercancel", releaseStick);
-    updateRoomUI(null);
-};
-
-void initWorld().catch((error) => { console.error("作品宇宙初始化失败", error); document.querySelector("[data-world-loader-text]")?.replaceChildren("三维场景加载失败，请刷新页面重试"); });
+void start().catch(error=>{
+    console.error('轨道展馆启动失败',error)
+    fatal(error instanceof TypeError&&/fetch|import|network/i.test(error.message)
+        ?'没有下载完整的展馆资源。请检查网络后重新载入。'
+        :'场景初始化失败，请重新载入或从文章归档浏览作品。')
+})

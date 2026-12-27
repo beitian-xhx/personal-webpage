@@ -1,6 +1,8 @@
 ---
 title: 论文格式一键排版工具，只改格式不动一个字
-slug: https://beitian-xhx.github.io/personal-webpage/p/paper-format-tool/
+slug: paper-format-tool
+aliases:
+  - /p/https/beitian-xhx.github.io/personal-webpage/p/paper-format-tool/
 description: 毕业论文格式排版是件又琐碎又容易出错的事。这个纯本地小工具能从学校模板里提取格式规则，把格式混乱的草稿一键重排，内置内容不变性校验——正文一个字符都不会被改。记录了设计思路、踩坑和用真实高校模板验证的过程
 date: 2026-08-19T11:47:00+08:00
 image: ''
