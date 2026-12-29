@@ -11,7 +11,7 @@
 //            volumetric shafts & motes, Bay 06 floor caustics (excluded from mirror).
 
 import { createArchitecturalMaterials, type ArchitecturalMaterials } from './materials'
-import { galleryIds, library, stations } from './plan'
+import { monumentIds, library, stations } from './plan'
 
 export type Box2Tuple = [x: number, z: number, width: number, depth: number]
 
@@ -167,18 +167,18 @@ function mulberry32(seed: number) {
     }
 }
 
-// Aerospace Titanium-Aluminum Material Palette (zero pitch-black, zero muddy concrete)
+// Luxury ArchViz Obsidian-Titanium & Champagne-Gold Material Palette (v6)
 const COL = {
-    pearlHull: '#bcc7d6',   // Bright pearl-silver aerospace bulkhead cladding
-    satinTi: '#93a2b5',     // Satin brushed titanium-silver ribs & pilasters
-    gunmetal: '#525f70',    // Anodized aerospace gunmetal structural frames & rebates
-    deepRebate: '#3c4757',  // Recessed shadow-gap inner bevels & kickplate bases
-    machinedAl: '#d4dde8',  // Precision satin aerospace aluminum 45° bevel edge trims
-    aeroGold: '#d8b784',    // Champagne aerospace titanium-gold accents
-    warmWhite: '#f6f8fc',   // Clean recessed architectural light strips
-    dockCyan: '#9ad6ee',    // Restrained orbital dock telemetry accent
-    orbitalSilver: '#bcc9da',
-    orbitalFrame: '#78889c',
+    pearlHull: '#495568',   // Deep obsidian titanium-gray bulkhead armor cladding
+    satinTi: '#364254',     // Dark satin brushed titanium-steel ribs & pilasters
+    gunmetal: '#242d3b',    // Anodized obsidian gunmetal structural frames & rebates
+    deepRebate: '#181f2a',  // Recessed shadow-gap inner bevels & kickplate bases
+    machinedAl: '#d2dce8',  // Precision mirror-brushed platinum aluminum 45° bevel edge trims
+    aeroGold: '#f0cb8c',    // High-polish champagne titanium-gold luxury accents
+    warmWhite: '#fff2dc',   // Clean recessed architectural warm light strips
+    dockCyan: '#8cd8f6',    // Restrained orbital dock telemetry accent
+    orbitalSilver: '#b8c6d8',
+    orbitalFrame: '#6a7a90',
     orbitalWarm: '#faecc8'
 } as const
 
@@ -571,8 +571,8 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
             addInst('bevel', M.brightMetalInstanced, side * 15.32, 20.1, z, 0.14, 0.58, 0.44, 0, 0, 0, COL.aeroGold, 2, 0, true)
         }
     }
-    // Clerestory transition beveled aerospace fascia at Z = +1 (23m -> 13m step)
-    addInst('bevel', M.hullMetalInstanced, 0, 13.05, 1.0, 31.6, 0.64, 0.88, 0, 0, 0, COL.satinTi, 2, 0, true)
+    // Clerestory transition beveled aerospace fascia at Z = +1 (dark brushed gunmetal so 12.8m balcony view has zero pale beam)
+    addInst('bevel', M.darkMetalInstanced, 0, 13.05, 1.0, 31.6, 0.64, 0.88, 0, 0, 0, COL.gunmetal, 2, 0, true)
     addInst('bevel', M.brightMetalInstanced, 0, 12.69, 1.42, 31.2, 0.065, 0.06, 0, 0, 0, COL.machinedAl, 2, 0, true)
 
     // 1B. North Panoramic Space-Station Viewport Wall:
@@ -668,13 +668,31 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     addBench(-5.6, -23.02, 0, 2.4, 0.62)
     addBench(5.6, -23.02, 0, 2.4, 0.62)
 
+    // Subtle architectural promenade wayfinding inlays guiding sightlines through central lobby & portals (Layer 1)
+    for (let z = 1.2; z <= 11.4; z += 1.7) {
+        for (const side of [-1, 1]) {
+            addInst('bevel', M.trimInstanced, side * 2.52, 0.014, z, 0.032, 0.008, 0.68, 0, 0, 0, COL.aeroGold, 1, 0, true)
+        }
+    }
+    for (const [px, pz, yaw, col] of [
+        [-16.0, -10.0, half, COL.dockCyan],
+        [16.0, -10.0, -half, COL.aeroGold],
+        [-8.25, 14.0, Math.PI, '#cfb6ff'],
+        [8.25, 14.0, Math.PI, '#6ad2ff']
+    ] as const) {
+        const s = Math.sin(yaw), c = Math.cos(yaw)
+        addInst('bevel', M.trimInstanced, px + s * 0.92, 0.015, pz + c * 0.92, 4.4, 0.008, 0.042, yaw, 0, 0, col, 1, 0, true)
+        addInst('bevel', M.trimInstanced, px - s * 0.92, 0.015, pz - c * 0.92, 4.4, 0.008, 0.042, yaw, 0, 0, col, 1, 0, true)
+    }
+
     // =========================================================================
-    // 2. BAY 01 ONLY: TWO SUBTLE SKYLIGHT SHAFTS + 180 DUST MOTES (Layer 2)
+    // 2. VOLUMETRIC SKYLIGHT / PELAGIC SHAFTS + SUSPENDED ORBITAL DUST MOTES (Layer 2)
     // =========================================================================
     function addLightShaft(
         topX: number, topY: number, topZ: number,
         botX: number, botY: number, botZ: number,
-        radiusBottom: number
+        radiusBottom: number,
+        color = '#eef4ff'
     ) {
         tmpDir.set(topX - botX, topY - botY, topZ - botZ)
         const len = tmpDir.length()
@@ -685,22 +703,36 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
         dummy.scale.set(radiusBottom, len, radiusBottom)
         dummy.updateMatrix()
         pushMatrix('shaft', M.volumetricDaylight, dummy.matrix.clone(), {
+            color,
             layer: 2,
             renderOrder: 6,
             noRaycast: true
         })
     }
 
-    addLightShaft(-6.4, 21.8, -17.6, -2.0, 2.4, -13.0, 3.6)
-    addLightShaft(6.0, 21.8, -18.0, 9.8, 2.4, -12.4, 3.7)
+    // Bay 01 Freedom Hangar: dual warm orbital skylight beams + soft north-Earth rim shaft behind wings
+    addLightShaft(-6.4, 21.8, -17.6, -2.0, 2.4, -13.0, 3.6, '#fff0dc')
+    addLightShaft(6.0, 21.8, -18.0, 9.8, 2.4, -12.4, 3.7, '#fff0dc')
+    addLightShaft(0.0, 21.9, -20.8, 0.0, 2.0, -14.6, 4.5, '#cfe8ff')
+    // Subtle overhead hangar spotlight pods mounted strictly above Y = 20.6m (clear of lift terrace)
+    for (const sx of [-6.4, 6.0]) {
+        addInst('bevel', M.darkMetalInstanced, sx, 21.35, -17.6, 1.35, 0.36, 0.92, 0, 0.28, 0, COL.gunmetal, 2, 0, true)
+        addInst('bevel', M.trimInstanced, sx, 21.15, -17.52, 1.05, 0.06, 0.58, 0, 0.28, 0, COL.warmWhite, 2, 0, true)
+    }
 
-    const moteCount = 180
+    const moteCount = 260
     const rng = mulberry32(909)
     const motePos = new Float32Array(moteCount * 3)
-    for (let i = 0; i < moteCount; i++) {
+    for (let i = 0; i < 180; i++) {
         motePos[i * 3] = (rng() - 0.5) * 24
         motePos[i * 3 + 1] = 2.0 + rng() * 17.5
         motePos[i * 3 + 2] = -21.5 + rng() * 20.5
+    }
+    // Additional 80 gentle deep-sea bioluminescent light motes floating softly inside Bay 06 Blue Whale Sanctuary
+    for (let i = 180; i < moteCount; i++) {
+        motePos[i * 3] = 2.2 + rng() * 11.6
+        motePos[i * 3 + 1] = 1.1 + rng() * 8.4
+        motePos[i * 3 + 2] = 16.5 + rng() * 13.8
     }
     const moteGeom = trackGeo(new T.BufferGeometry())
     moteGeom.setAttribute('position', new T.BufferAttribute(motePos, 3))
@@ -805,9 +837,9 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     bpMesh.rotation.y = Math.PI
     addBespoke(bpMesh, group, 0, true)
 
-    for (const x of [-35.2, -22.4, -18.8]) addHullRib(x, 1.5, Math.PI, 13.4, true)
+    for (const x of [-35.2, -22.4]) addHullRib(x, 1.5, Math.PI, 13.4, true)
     addWallArmorRun(-41.0, -23.54, -17.0, -23.54, 0, 0.42, 2.66, 4.0)
-    addAerospaceBaseboard(-37.0, 1.56, -16.6, 1.56, Math.PI)
+    addAerospaceBaseboard(-37.0, 1.56, -21.8, 1.56, Math.PI)
     addAerospaceBaseboard(-41.55, -23.56, -16.6, -23.56, 0)
 
     // 45° chamfered panoramic viewports along Bay 02 North & West space windows
@@ -821,10 +853,39 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     for (const z of [-20.2, -15.6, -11.0, -6.4, -1.8]) {
         addInst('bevel', M.darkMetalInstanced, -29.0, 12.58, z, 25.2, 0.42, 0.40, 0, 0, 0, COL.gunmetal, 2, 0, true)
     }
+    // Overhead tactical alignment laser emitter pods on drydock ceiling beams (Layer 2)
+    for (const side of [-1, 1]) {
+        for (const ez of [-15.6, -6.4]) {
+            addInst('bevel', M.darkMetalInstanced, stations.starship.x + side * 4.9, 12.22, ez, 0.46, 0.32, 0.72, 0, 0, 0, COL.gunmetal, 2, 0, true)
+            addInst('bevel', M.trimInstanced, stations.starship.x + side * 4.78, 12.06, ez, 0.14, 0.04, 0.48, 0, 0, 0, COL.dockCyan, 2, 0, true)
+        }
+    }
     for (const side of [-1, 1]) {
         const ux = stations.starship.x + side * 3.22
         addInst('bevel', M.darkMetalInstanced, ux, 0.035, stations.starship.z, 0.24, 0.07, 18.6, 0, 0, 0, COL.gunmetal)
         addInst('bevel', M.trimInstanced, ux, 0.076, stations.starship.z, 0.045, 0.016, 17.6, 0, 0, 0, COL.dockCyan)
+        // Longitudinal tactical berth scale ticks flanking the slipway (Layer 1, flush with deck)
+        for (let i = -4; i <= 4; i++) {
+            const tz = stations.starship.z + i * 2.04
+            const major = i % 2 === 0
+            addInst('bevel', M.brightMetalInstanced, stations.starship.x + side * 3.72, 0.014, tz, major ? 0.56 : 0.30, 0.008, 0.045, 0, 0, 0, major ? COL.machinedAl : COL.satinTi, 1, 0, true)
+            if (major) {
+                addInst('bevel', M.trimInstanced, stations.starship.x + side * 4.12, 0.015, tz, 0.14, 0.008, 0.055, 0, 0, 0, COL.dockCyan, 1, 0, true)
+            }
+        }
+    }
+    // Aft propulsion blast-zone tactical warning chevrons behind Natural Selection's stern (Layer 1, flush)
+    for (let row = 0; row < 3; row++) {
+        const cz = -1.05 + row * 0.54
+        const col = row === 0 ? COL.dockCyan : '#e8b972'
+        for (const side of [-1, 1]) {
+            addInst('bevel', M.trimInstanced, stations.starship.x + side * 1.38, 0.015, cz, 2.35, 0.008, 0.065, side * 0.16, 0, 0, col, 1, 0, true)
+        }
+    }
+    // Vertical tactical elevation scale flanking the south starship blueprint display
+    for (const side of [-1, 1]) {
+        const sx = bpX + side * (bpW * 0.5 + 0.68)
+        addInst('bevel', M.trimInstanced, sx, bpY, bpZ + 0.02, 0.032, bpH + 0.36, 0.028, 0, 0, 0, COL.dockCyan)
     }
 
     // Curated Museum Bench #3: Bay 02 Starship South Viewing Wall
@@ -986,6 +1047,32 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     whaleRing.translate(whX, 9.85, whZ)
     haloMetalGeos.push(whaleRing)
 
+    // Illuminated inner pelagic ocean-cyan museum luminaire ring & 4 machined-aluminum suspension rods (Layer 2)
+    const whaleGlowRing = new T.Mesh(
+        trackGeo(new T.TorusGeometry(3.16, 0.042, 10, 64)),
+        M.trimCyan
+    )
+    whaleGlowRing.rotation.x = Math.PI / 2
+    whaleGlowRing.position.set(whX, 9.76, whZ)
+    addBespoke(whaleGlowRing, group, 2, true)
+    for (let i = 0; i < 4; i++) {
+        const a = i * half + Math.PI * 0.25
+        const rx = whX + Math.cos(a) * 3.38
+        const rz = whZ + Math.sin(a) * 3.38
+        addInst('cyl', M.brightMetalInstanced, rx, 10.32, rz, 0.028, 0.92, 0.028, 0, 0, 0, COL.machinedAl, 2, 0, true)
+    }
+    // Three descending pelagic underwater volumetric light curtains framing the Blue Whale sculpture (Layer 2)
+    addLightShaft(whX - 1.6, 9.8, whZ - 0.6, whX - 0.4, 0.3, whZ + 0.4, 2.65, '#4fc8ff')
+    addLightShaft(whX + 1.8, 9.8, whZ - 0.4, whX + 0.5, 0.3, whZ + 0.8, 2.55, '#45b8f5')
+    addLightShaft(whX, 9.9, whZ + 2.4, whX, 0.4, whZ + 1.4, 3.1, '#70dcff')
+
+    // Subtle concentric ocean-blue floor landmark ticks ringing the Blue Whale sanctuary turntable (Layer 1)
+    for (let i = 0; i < 8; i++) {
+        const a = i * (Math.PI / 4)
+        const r = 3.55
+        addInst('bevel', M.trimInstanced, whX + Math.sin(a) * r, 0.015, whZ + Math.cos(a) * r, 0.34, 0.008, 0.032, a, 0, 0, '#6ed8ff', 1, 0, true)
+    }
+
     // Curated Museum Bench #5: Bay 06 Blue Whale Deep-Sea Gallery
     addBench(1.45, 24.0, half, 2.4, 0.6)
 
@@ -1015,85 +1102,129 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     pushFloorRing(mtX, mtZ, 3.38, 3.45)
 
     // =========================================================================
-    // 10. 08–16 EXPANDED WORKS CORRIDOR (EAST GALLERY WING)
-    // Aerospace brushed-titanium hull ceiling ribs + inset walnut acoustic coffers
-    // + machined satin-aluminum track rails & 18 focused spotlights + octagonal
-    // 45° beveled entry portals + modular wall armor cladding + 45° viewport bays!
+    // 10. SE WING (08–11) & SW WING (12–14) — 7 INDEPENDENT GRAND EXHIBITION HALLS
+    // Every project owns its own walled architectural gallery, ceiling luminaire halo,
+    // focused museum spotlights, octagonal portals, and curated seating — while
+    // Hall 12 (photo · 次元画廊) breaks out into a dreamy pastel ACG anime sanctuary!
     // =========================================================================
-    const galRows = [7.1, 16.66, 26.22]
+    function addHallSpotlights(cx: number, cz: number, offset = 2.45, y = 8.45) {
+        const ring = new T.TorusGeometry(offset, 0.065, 10, 48)
+        ring.rotateX(Math.PI / 2)
+        ring.translate(cx, y + 0.14, cz)
+        haloMetalGeos.push(ring)
+        for (let i = 0; i < 4; i++) {
+            const a = i * half + Math.PI * 0.25
+            const lx = cx + Math.cos(a) * offset
+            const lz = cz + Math.sin(a) * offset
+            addInst('cyl', M.brightMetalInstanced, lx, y + 0.96, lz, 0.025, 1.48, 0.025, 0, 0, 0, COL.machinedAl, 2, 0, true)
+            tmpDir.set(cx - lx, 1.6 - y, cz - lz).normalize()
+            tmpQuat.setFromUnitVectors(tmpUp, tmpDir)
+            dummy.position.set(lx, y, lz)
+            dummy.quaternion.copy(tmpQuat)
+            dummy.scale.set(0.15, 0.30, 0.15)
+            dummy.updateMatrix()
+            pushMatrix('cyl', M.brightMetalInstanced, dummy.matrix.clone(), { color: COL.machinedAl, layer: 2, noRaycast: true })
+            dummy.position.set(lx - tmpDir.x * 0.13, y - tmpDir.y * 0.13, lz - tmpDir.z * 0.13)
+            dummy.scale.set(0.165, 0.05, 0.165)
+            dummy.updateMatrix()
+            pushMatrix('cyl', M.brightMetalInstanced, dummy.matrix.clone(), { color: COL.aeroGold, layer: 2, noRaycast: true })
+            dummy.position.set(lx + tmpDir.x * 0.155, y + tmpDir.y * 0.155, lz + tmpDir.z * 0.155)
+            dummy.scale.set(0.105, 0.02, 0.105)
+            dummy.updateMatrix()
+            pushMatrix('bevel', M.trimInstanced, dummy.matrix.clone(), { color: COL.warmWhite, layer: 2, noRaycast: true })
+        }
+    }
 
-    // 10A. Aerospace Titanium Ceiling Ribs alternating with inset Walnut Acoustic Coffer Slats (Layer 2)
-    for (let z = 3.2; z <= 30.8; z += 1.45) {
-        if (galRows.some(rz => Math.abs(z - rz) < 0.48)) continue
-        const idx = Math.round(z / 1.45)
-        const isRib = idx % 3 === 0
-        if (isRib) {
-            // Primary beveled satin-titanium ceiling hull rib + 45° wall haunch braces
-            addInst('bevel', M.hullMetalInstanced, 27.0, 9.86, z, 20.6, 0.34, 0.22, 0, 0, 0, COL.satinTi, 2, 0, true)
-            addInst('bevel', M.brightMetalInstanced, 27.0, 9.67, z, 19.6, 0.04, 0.08, 0, 0, 0, COL.machinedAl, 2, 0, true)
+    // 10A. SE Wing (08 news, 09 tracking, 10 paper, 11 ledger): Ceiling ribs, walnut baffles & hall halos
+    for (let z = 3.2; z <= 30.8; z += 1.65) {
+        if (Math.abs(z - 17.0) < 0.75) continue
+        const idx = Math.round(z / 1.65)
+        if (idx % 3 === 0) {
+            addInst('bevel', M.hullMetalInstanced, 27.0, 9.86, z, 20.6, 0.32, 0.22, 0, 0, 0, COL.satinTi, 2, 0, true)
+            addInst('bevel', M.brightMetalInstanced, 27.0, 9.68, z, 19.6, 0.04, 0.08, 0, 0, 0, COL.machinedAl, 2, 0, true)
         } else {
-            // Recessed warm walnut acoustic coffer slat framed between aerospace ribs
             addInst('bevel', M.flutedWood, 27.0, 10.02, z, 19.6, 0.20, 0.13, 0, 0, 0, undefined, 2, 0, true)
         }
     }
-    for (const bx of [17.4, 23.65, 30.35, 36.6]) {
-        addInst('bevel', M.darkMetalInstanced, bx, 10.22, 17.0, 0.26, 0.26, 28.4, 0, 0, 0, COL.gunmetal, 2, 0, true)
+    for (const id of ['news', 'tracking', 'paper', 'ledger'] as const) {
+        const st = stations[id]
+        if (st) addHallSpotlights(st.x, st.z, 2.35, 8.45)
     }
+    // Hall 08 (news): recessed brushed-brass compass ring around the global signal astrolabe
+    pushFloorRing(stations.news.x, stations.news.z, 3.16, 3.23, 0.014, 84)
+    // Hall 09 (tracking): suspended cinema studio softbox light frame above optical mocap stage (Layer 2)
+    const trX = stations.tracking.x, trZ = stations.tracking.z
+    for (const side of [-1, 1]) {
+        addInst('bevel', M.darkMetalInstanced, trX + side * 1.92, 8.56, trZ, 0.22, 0.22, 3.96, 0, 0, 0, COL.gunmetal, 2, 0, true)
+        addInst('bevel', M.darkMetalInstanced, trX, 8.56, trZ + side * 1.92, 3.96, 0.22, 0.22, 0, 0, 0, COL.gunmetal, 2, 0, true)
+    }
+    const trDiffuser = new T.Mesh(trackGeo(new T.PlaneGeometry(3.45, 3.45)), M.softboxDiffuser)
+    trDiffuser.rotation.x = Math.PI / 2
+    trDiffuser.position.set(trX, 8.46, trZ)
+    addBespoke(trDiffuser, group, 2, true)
 
-    // 10B. 4 Machined Satin-Aluminum Track Rails (Y = 8.48m) + 18 Focused Aerospace Spotlights
-    for (const rx of [17.9, 23.65, 30.35, 36.1]) {
-        addInst('bevel', M.darkMetalInstanced, rx, 8.48, 17.0, 0.09, 0.08, 27.4, 0, 0, 0, COL.gunmetal, 2, 0, true)
-        addInst('bevel', M.brightMetalInstanced, rx, 8.43, 17.0, 0.03, 0.02, 27.0, 0, 0, 0, COL.machinedAl, 2, 0, true)
-        for (const hz of [4.2, 11.88, 21.44, 29.8]) {
-            addInst('cyl', M.brightMetalInstanced, rx, 9.32, hz, 0.028, 1.62, 0.028, 0, 0, 0, COL.machinedAl, 2, 0, true)
+    // 10B. SW Wing Aerospace Halls (13 essay + 14 homepage — skipping Hall 12 photo twilight ceiling!)
+    for (let z = 3.4; z <= 15.6; z += 1.75) {
+        const idx = Math.round(z / 1.75)
+        if (idx % 2 === 0) {
+            addInst('bevel', M.hullMetalInstanced, -22.5, 9.86, z, 12.0, 0.30, 0.20, 0, 0, 0, COL.satinTi, 2, 0, true)
+        } else {
+            addInst('bevel', M.flutedWood, -22.5, 10.02, z, 11.4, 0.18, 0.12, 0, 0, 0, undefined, 2, 0, true)
+        }
+    }
+    for (let z = 18.4; z <= 30.6; z += 1.75) {
+        const idx = Math.round(z / 1.75)
+        if (idx % 3 === 0) {
+            addInst('bevel', M.hullMetalInstanced, -29.0, 9.86, z, 24.8, 0.34, 0.22, 0, 0, 0, COL.satinTi, 2, 0, true)
+            addInst('bevel', M.brightMetalInstanced, -29.0, 9.67, z, 23.8, 0.04, 0.08, 0, 0, 0, COL.machinedAl, 2, 0, true)
+        } else {
+            addInst('bevel', M.flutedWood, -29.0, 10.02, z, 23.8, 0.20, 0.13, 0, 0, 0, undefined, 2, 0, true)
+        }
+    }
+    addHallSpotlights(stations.essay.x, stations.essay.z, 2.35, 8.45)
+    addHallSpotlights(stations.homepage.x, stations.homepage.z, 3.05, 8.65)
+    // Hall 13 (essay · 水与陆地): expansive luminous animated floor water caustics + descending zen skylight veil (Layer 2)
+    const essayCaustics = new T.Mesh(trackGeo(new T.PlaneGeometry(12.2, 14.2)), M.causticsFloor)
+    essayCaustics.rotation.x = -Math.PI / 2
+    essayCaustics.position.set(stations.essay.x, 0.020, stations.essay.z)
+    essayCaustics.renderOrder = 2
+    addBespoke(essayCaustics, group, 2, true)
+    addLightShaft(stations.essay.x, 9.8, stations.essay.z, stations.essay.x, 0.4, stations.essay.z, 3.55, '#cfe4ff')
+
+    // Hall 14 (homepage · 压轴大殿): monumental celestial champagne-gold halo + ceremonial promenade floor uplights
+    pushFloorRing(stations.homepage.x, stations.homepage.z, 3.85, 3.93, 0.014, 96)
+    const hpOuterRing = new T.Mesh(trackGeo(new T.TorusGeometry(4.45, 0.055, 10, 72)), M.trimAmber)
+    hpOuterRing.rotation.x = Math.PI / 2
+    hpOuterRing.position.set(stations.homepage.x, 8.78, stations.homepage.z)
+    addBespoke(hpOuterRing, group, 2, true)
+    for (const side of [-1, 1]) {
+        for (let i = 0; i < 4; i++) {
+            addInst('bevel', M.trimInstanced, stations.homepage.x + side * (5.2 + i * 1.9), 0.015, stations.homepage.z + 1.85, 0.95, 0.008, 0.045, 0, 0, 0, COL.aeroGold, 1, 0, true)
+            addInst('bevel', M.trimInstanced, stations.homepage.x + side * (5.2 + i * 1.9), 0.015, stations.homepage.z - 1.85, 0.95, 0.008, 0.045, 0, 0, 0, COL.aeroGold, 1, 0, true)
         }
     }
 
-    for (const id of galleryIds) {
-        const st = stations[id]
-        if (!st) continue
-        const pairRails = st.x < 23.65 ? [17.9, 23.65] : st.x < 30.35 ? [23.65, 30.35] : [30.35, 36.1]
-        pairRails.forEach((rx, idx) => {
-            const lx = rx
-            const ly = 8.32
-            const lz = st.z + (idx === 0 ? -1.25 : 1.25)
-            tmpDir.set(st.x - lx, 1.45 - ly, st.z - lz).normalize()
-            tmpQuat.setFromUnitVectors(tmpUp, tmpDir)
-
-            dummy.position.set(lx, ly, lz)
-            dummy.quaternion.copy(tmpQuat)
-            dummy.scale.set(0.15, 0.32, 0.15)
-            dummy.updateMatrix()
-            pushMatrix('cyl', M.brightMetalInstanced, dummy.matrix.clone(), { color: COL.machinedAl, layer: 2, noRaycast: true })
-
-            dummy.position.set(lx - tmpDir.x * 0.14, ly - tmpDir.y * 0.14, lz - tmpDir.z * 0.14)
-            dummy.scale.set(0.165, 0.055, 0.165)
-            dummy.updateMatrix()
-            pushMatrix('cyl', M.brightMetalInstanced, dummy.matrix.clone(), { color: COL.aeroGold, layer: 2, noRaycast: true })
-
-            dummy.position.set(lx + tmpDir.x * 0.165, ly + tmpDir.y * 0.165, lz + tmpDir.z * 0.165)
-            dummy.scale.set(0.11, 0.02, 0.11)
-            dummy.updateMatrix()
-            pushMatrix('bevel', M.trimInstanced, dummy.matrix.clone(), { color: COL.warmWhite, layer: 2, noRaycast: true })
-        })
-    }
-
-    // 10C. 45° Octagonal Beveled Aerospace Portal Archways at Both Corridor Entry Doors
+    // 10C. 45° Octagonal Beveled Aerospace Portal Archways across SE & SW Wings
     addOctagonalPortal(16.0, 9.0, half, 6.5, 6.95, 1.15)
-    addOctagonalPortal(27.0, 2.0, 0, 8.5, 6.95, 1.25)
+    addOctagonalPortal(32.5, 2.0, 0, 4.6, 6.95, 0.95)
+    addOctagonalPortal(27.0, 9.5, half, 4.2, 6.95, 0.85)
+    addOctagonalPortal(21.5, 17.0, 0, 4.2, 6.95, 0.85)
+    addOctagonalPortal(32.5, 17.0, 0, 4.2, 6.95, 0.85)
+    addOctagonalPortal(27.0, 24.5, half, 4.2, 6.95, 0.85)
+    addOctagonalPortal(-19.25, 2.0, 0, 3.8, 6.95, 0.82)
+    addOctagonalPortal(-16.0, 19.8, half, 3.9, 6.95, 0.82)
+    addOctagonalPortal(-22.5, 17.0, 0, 4.5, 6.95, 0.88)
 
-    // 10D. Sculpted Hull Ribs, Modular Armor Cladding, 45° Viewport Bays & Wall-Floor AO
+    // 10D. SE Wing Perimeter Ribs, Modular Cladding & 45° Viewports
     for (const pz of [3.0, 11.88, 21.44, 30.8]) addHullRib(37.52, pz, -half, 10.4, true)
     addWallArmorRun(37.54, 3.4, 37.54, 30.4, -half, 0.42, 2.66, 4.5)
     addAerospaceBaseboard(37.56, 2.8, 37.56, 31.2, -half)
     for (const bz of [7.4, 16.66, 26.1]) {
         addViewportChamferFrame(37.52, bz, -half, 8.2, 2.74, 9.2, 0.72)
     }
-
     for (const pz of [13.8, 21.44, 30.8]) addHullRib(16.48, pz, half, 10.4, true)
     addWallArmorRun(16.46, 14.2, 16.46, 30.4, half, 0.42, 2.66, 4.0)
     addAerospaceBaseboard(16.46, 13.6, 16.46, 31.2, half)
-
     for (const px of [17.4, 23.65, 30.35, 36.6]) addHullRib(px, 31.52, Math.PI, 10.4, true)
     addWallArmorRun(17.8, 31.54, 36.2, 31.54, Math.PI, 0.42, 2.66, 4.6)
     addAerospaceBaseboard(16.8, 31.56, 37.2, 31.56, Math.PI)
@@ -1101,8 +1232,27 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
         addViewportChamferFrame(bx, 31.52, Math.PI, 5.8, 2.74, 9.2, 0.68)
     }
 
-    // Curated Museum Bench #6: East Gallery Window Nook
-    addBench(37.12, 11.88, -half, 2.25, 0.54)
+    // 10E. SW Wing Perimeter Ribs & Panoramic Space Viewports for 14 homepage (Hall 12 photo stays pure twilight ACG!)
+    for (const pz of [18.0, 24.5, 31.0]) addHullRib(-41.52, pz, half, 10.4, true)
+    addWallArmorRun(-41.54, 17.8, -41.54, 31.2, half, 0.42, 2.66, 4.4)
+    addAerospaceBaseboard(-41.56, 17.4, -41.56, 31.4, half)
+    for (const bz of [21.2, 27.8]) {
+        addViewportChamferFrame(-41.52, bz, half, 6.0, 2.74, 9.2, 0.68)
+    }
+    for (const px of [-40.6, -34.8, -29.0, -23.2, -17.4]) addHullRib(px, 31.52, Math.PI, 10.4, true)
+    addWallArmorRun(-41.0, 31.54, -17.0, 31.54, Math.PI, 0.42, 2.66, 4.8)
+    addAerospaceBaseboard(-41.4, 31.56, -16.6, 31.56, Math.PI)
+    for (const bx of [-37.7, -31.9, -26.1, -20.3]) {
+        addViewportChamferFrame(bx, 31.52, Math.PI, 5.4, 2.74, 9.2, 0.66)
+    }
+    // 13 essay east wall clean baseboard
+    addAerospaceBaseboard(-16.46, 2.6, -16.46, 16.4, -half)
+
+    // 10F. Curated Museum Benches across SE & SW Wings (zero particles in sealed Hall 12!)
+    addBench(37.05, 14.4, -half, 2.1, 0.54)
+    addBench(-17.45, 9.5, -half, 2.3, 0.56)   // Hall 13 Zen viewing bench facing the tidal island pool
+    addBench(-29.0, 30.55, Math.PI, 2.8, 0.62) // Hall 14 grand viewing bench
+    addBench(-35.5, 15.65, Math.PI, 2.4, 0.56) // Hall 12 warm oak bench along closed South gallery wall
 
     // =========================================================================
     // 11. BAKE MERGED STATIC RINGS/HALOS & ALL INSTANCEDMESH BUCKETS

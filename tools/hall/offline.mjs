@@ -95,18 +95,21 @@ for (let i = 1; i <= 6; i++) add('models/hall/apollo/0' + i + '.webp')
 add('models/hall/apollo/film.mp4')
 
 // Auto-embed all procedural/CC0 hall PBR textures under textures/hall/*.webp
-function listWebp(dir, prefix = '') {
+function listByExt(dir, ext, prefix = '') {
     if (!existsSync(dir)) return []
     const found = []
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-        if (entry.isDirectory()) found.push(...listWebp(join(dir, entry.name), rel))
-        else if (entry.isFile() && extname(entry.name).toLowerCase() === '.webp') found.push(rel)
+        if (entry.isDirectory()) found.push(...listByExt(join(dir, entry.name), ext, rel))
+        else if (entry.isFile() && extname(entry.name).toLowerCase() === ext) found.push(rel)
     }
     return found
 }
-const hallTextures = listWebp(join(root, 'textures/hall'))
+const hallTextures = listByExt(join(root, 'textures/hall'), '.webp')
 for (const rel of hallTextures) add('textures/hall/' + rel)
+// Auto-embed all sculpted exhibit prop GLBs under models/hall/props/*.glb
+const hallProps = listByExt(join(root, 'models/hall/props'), '.glb')
+for (const rel of hallProps) add('models/hall/props/' + rel)
 
 // Embed story template images using each post's URL as base (matching reader.ts), plus any other local <img>.
 const templateRe = /<template\b[^>]*\sid\s*=\s*(?:"story-([^"]+)"|'story-([^']+)'|story-([^\s>]+))[^>]*>([\s\S]*?)<\/template>/gi

@@ -43,6 +43,7 @@ const extractTemplates = source => {
     const re = /<template\b[^>]*\sid\s*=\s*(?:"story-([^"]+)"|'story-([^']+)'|story-([^\s>]+))[^>]*>([\s\S]*?)<\/template>/gi
     for (const match of source.matchAll(re)) {
         const id = match[1] ?? match[2] ?? match[3]
+        assert.ok(!map.has(id), `Duplicate story template #story-${id}`)
         map.set(id, match[4])
     }
     return map
@@ -53,6 +54,9 @@ assert.ok(
     !/<script\b[^>]*\ssrc\s*=|<link\b[^>]*\srel\s*=\s*(?:"(?:stylesheet|modulepreload)"|'(?:stylesheet|modulepreload)'|(?:stylesheet|modulepreload)(?=[\s>]))/i.test(html),
     'Offline bundle still contains an external <script src>, stylesheet, or modulepreload link'
 )
+for (const slug of ['bar-chart-race-template', 'github-weekly-report']) {
+    assert.ok(!html.includes(slug), `Offline bundle still contains removed work: ${slug}`)
+}
 assert.ok(html.includes('OFFLINE MUSEUM'), 'Offline bundle missing OFFLINE MUSEUM badge')
 assert.ok(html.includes('访问网站 ↗'), 'Offline bundle missing rewritten external link text (访问网站 ↗)')
 
@@ -128,6 +132,22 @@ assert.deepEqual(offlineData, siteData, '#world-data in offline bundle drifted f
 const { rooms, posts } = offlineData
 const postById = new Map(posts.map(post => [post.id, post]))
 
+// Pin release invariants independently of the site build, which may itself be stale.
+const twoDigits = n => String(n).padStart(2, '0')
+for (const { id } of rooms) {
+    assert.ok(id !== 'race' && id !== 'trending', `Removed room in offline bundle: ${id}`)
+}
+assert.equal(rooms.length, 14, 'Expected exactly 14 offline rooms')
+assert.equal(new Set(rooms.map(room => room.id)).size, 14, 'Duplicate offline room ID')
+assert.deepEqual(rooms.map(room => room.number).sort(), Array.from({ length: 14 }, (_, i) => twoDigits(i + 1)),
+    'Offline room numbers must cover 01 through 14 exactly once')
+assert.equal(posts.length, 12, 'Expected exactly 12 offline articles')
+assert.equal(postById.size, 12, 'Duplicate offline article ID')
+
+const shell = html.slice(0, first).replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+assert.ok(findTag(shell, 'button', tag => attrValue(tag, 'id') === 'switchWall'),
+    'Offline bundle missing <button id="switchWall">')
+
 for (const requiredId of ['archive', 'reader', 'finder', 'shutter', 'proof', 'album', 'reel', 'map', 'instant', 'walking']) {
     assert.ok(
         new RegExp(`\\sid\\s*=\\s*(?:"${requiredId}"|'${requiredId}'|${requiredId}(?=[\\s>]))`, 'i').test(html),
@@ -144,6 +164,7 @@ const requiredPaths = new Set([
     'vendor/utils/BufferGeometryUtils.js',
     'vendor/three/GLTFLoader.js',
     'models/hall/apollo/film.mp4',
+    ...Array.from({ length: 35 }, (_, i) => `textures/hall/anime/gallery-${twoDigits(i + 1)}.webp`),
     ...[1, 2, 3, 4, 5, 6].map(i => `models/hall/apollo/0${i}.webp`),
     ...[...expectedModels].map(key => `models/hall/${key}.glb`)
 ].map(rel => decodeURIComponent(new URL(rel, base).pathname)))
@@ -160,21 +181,25 @@ for (const room of rooms) {
         requiredPaths.add(decodeURIComponent(new URL(post.url + image, base).pathname))
     }
 }
-const listWebp = (dir, prefix = '') => {
+const listByExt = (dir, ext, prefix = '') => {
     if (!existsSync(dir)) return []
     const found = []
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-        if (entry.isDirectory()) found.push(...listWebp(join(dir, entry.name), rel))
-        else if (entry.isFile() && extname(entry.name).toLowerCase() === '.webp') found.push(rel)
+        if (entry.isDirectory()) found.push(...listByExt(join(dir, entry.name), ext, rel))
+        else if (entry.isFile() && extname(entry.name).toLowerCase() === ext) found.push(rel)
     }
     return found
 }
-const hallTextures = listWebp(join(root, 'textures/hall'))
+const hallTextures = listByExt(join(root, 'textures/hall'), '.webp')
 const hallTexturePaths = new Set(
     hallTextures.map(rel => decodeURIComponent(new URL(`textures/hall/${rel}`, base).pathname))
 )
 for (const texPath of hallTexturePaths) requiredPaths.add(texPath)
+const hallProps = listByExt(join(root, 'models/hall/props'), '.glb')
+for (const rel of hallProps) {
+    requiredPaths.add(decodeURIComponent(new URL(`models/hall/props/${rel}`, base).pathname))
+}
 
 for (const required of requiredPaths) {
     assert.ok(Object.hasOwn(data, required), `Missing required embedded asset: ${required}`)
@@ -235,7 +260,7 @@ for (const path of paths) {
 }
 
 assert.equal(Object.keys(data).length, 0, `Expected embedded asset map to be freed after decoding, ${Object.keys(data).length} remained`)
-assert.equal(models, expectedModels.size, `Expected ${expectedModels.size} decoded GLB models, got ${models}`)
+assert.equal(models, expectedModels.size + hallProps.length, `Expected ${expectedModels.size + hallProps.length} decoded GLB models, got ${models}`)
 assert.equal(pbrTextures, hallTextures.length, `Expected ${hallTextures.length} decoded hall PBR textures, got ${pbrTextures}`)
 assert.equal(movies, 1, `Expected 1 embedded MP4 movie, got ${movies}`)
 assert.equal(modules, 4, `Expected 4 embedded ES vendor modules, got ${modules}`)
@@ -243,6 +268,11 @@ assert.equal(modules, 4, `Expected 4 embedded ES vendor modules, got ${modules}`
 // 6. Verify story templates 1:1 with site build and confirm every local <img> resolves
 const siteTemplates = extractTemplates(site)
 const offlineTemplates = extractTemplates(html)
+assert.equal(offlineTemplates.size, 12, 'Expected exactly 12 offline story templates')
+for (const id of postById.keys()) {
+    assert.ok(offlineTemplates.has(id), `Missing offline story template #story-${id}`)
+    assert.ok(offlineTemplates.get(id).trim().length > 100, `Empty or truncated offline story #story-${id}`)
+}
 const missingTemplates = [...siteTemplates.keys()].filter(id => !offlineTemplates.has(id))
 const extraTemplates = [...offlineTemplates.keys()].filter(id => !siteTemplates.has(id))
 const driftedTemplates = [...siteTemplates.keys()].filter(id => offlineTemplates.has(id) && offlineTemplates.get(id) !== siteTemplates.get(id))

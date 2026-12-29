@@ -21,7 +21,7 @@ rooms:
     accent: "#6ce6ff"
     article: natural-selection-starship-dev-process
     action: 点亮推进阵
-    caption: 沿尾舷三四分视角看去，从放样装甲接缝到尾部五联推进阵一览无余。点亮推进阵，观察蓝色聚变尾焰照亮整座干船坞。
+    caption: 极简流线翼身融合舰体悬停在干船坞中央，从双叉光刃舰艏一气呵成滑向尾部五联无工质辐射推进阵。点亮推进阵，观察冰蓝聚变尾焰照亮整座船坞。
     demo: "https://deepdemos.top/demo/demo-7d8bffaf"
   - id: arms
     number: "03"
@@ -72,84 +72,66 @@ rooms:
     demo: "https://beitian-xhx.github.io/Mytime/"
     images: [cover.webp, court.webp, tree.webp, library.webp]
     caption: 把五分钟压缩成十五秒，试着翻到报告的第六页。倒计时结束后，表盘会亮出一张着陆卡，写着下次该从哪里继续。
-  - id: race
-    number: "08"
-    title: 排名赛道
-    name: Bar Chart Race
-    code: DATA RACE
-    article: bar-chart-race-template
-    accent: "#ff927b"
-    action: 推进一个月
-    caption: 盯住同一根色条，再推进一个月。长度随模拟数据变化，名次发生交换时，色条会在不同轨道上交错移动。文章里记录了怎样用逐月数据做出这段动画。
-  - id: trending
-    number: "09"
-    title: 开源周报
-    name: GitHub Trending
-    code: WEEKLY REPORT
-    article: github-weekly-report
-    accent: "#adccff"
-    action: 按语言归档
-    caption: 把示例仓库按编程语言归到一起。这套工具能导出带中文简介的周报，但用起来还不如自己逛 GitHub 顺手。原文最后写了我为什么这么想。
   - id: news
-    number: "10"
+    number: "08"
     title: 热点瞭望
     name: Hot Hits
     code: NEWS DESK
     article: hot-hits-dev-process
     accent: "#6fe7f7"
     action: 追踪一条线索
-    caption: 从地球另一端的一条消息出发，跟着亮点走完选题、核实与审核。文章讲了把海外热点写成中文稿时，哪些步骤要留给人来判断。
+    caption: 独立展厅中央矗立着精密轨道新闻星仪与情报终端。追踪一条线索，跟随亮点走完选题、核实与审核，原文讲了把海外热点写成中文稿时哪些判断必须留给人。
   - id: tracking
-    number: "11"
+    number: "09"
     title: 追踪实验
     name: OBS 人物吸附
     code: MOTION LAB
     article: obs-character-snap-demo
     accent: "#ffbc68"
     action: 开启平滑跟随
-    caption: 让取景框跟随移动的标记，留意变向时两者之间的距离。这是一段轨迹演示，原文记录了如何从画面中找出目标、保持锁定并平滑跟随。
+    caption: 独立展厅里的光学追踪龙门与三维取景框实时捕捉目标轨迹。开启平滑跟随，留意变向时取景框与标记的距离变化与锁定逻辑。
   - id: paper
-    number: "12"
+    number: "10"
     title: 排版工坊
     name: 论文格式工具
     code: TYPESET
     article: https-beitian-xhx.github.io-personal-webpage-p-paper-format-tool
     accent: "#9dd0ff"
     action: 套用排版模板
-    caption: 看看散乱的标题、段落和图表如何归位。工具从学校模板里提取规则，排完版再把正文逐字比一遍，检查有没有误改内容。
+    caption: 独立展厅陈列着多屏悬浮活字排版装置。套用学校模板，看散乱的标题、段落与图表如何归位，并对正文执行逐字比对确保零误改。
   - id: ledger
-    number: "13"
+    number: "11"
     title: 月度账本
     name: 轻松记账
     code: LEDGER
     article: ledger-app
     accent: "#ffe09a"
     action: 分类本月账单
-    caption: 把模拟账单里的硬币分到餐饮、交通和其他三组，看哪一摞最高。轻松记账从微信和支付宝导出的表格里识别交易，在本机完成分类和统计。
+    caption: 独立展厅中的三组金属承台与环形仪表对应餐饮、交通与其他账目。分类本月账单，看金属币柱如何归位并呈现本机统计结果。
   - id: photo
-    number: "14"
-    title: 光影暗房
+    number: "12"
+    title: 次元画廊
     name: 时光相册
-    code: CAMERA
+    code: ACG GALLERY
+    accent: "#7cd8ff"
     article: photo-journal-web
-    accent: "#88efcc"
     action: 打开取景器
-    caption: 回到展馆，给喜欢的角落拍张照。照片会留在这台相机里，可以保存到本机。文章记录了如何给摄影作品搭建一座静态画廊。
+    caption: 穿过暖木格栅玄关，步入暮夜靛蓝与胡桃木构筑的二次元艺术画廊。三面策展墙对称陈列 12 幅精选插画（支持 3 套主题画展一键切换），中央矗立复古旁轴相机雕塑，回到展馆拍张照即可实时显影在写真架上。
   - id: essay
-    number: "15"
+    number: "13"
     title: 水与陆地
     name: 关于烦恼的随笔
     code: REFLECTION
     article: none
     accent: "#cbadff"
     action: 让水面升起
-    caption: 文中把童年的环境比作水，把走进社会比作踏上陆地。升降水面，看看同一座小岛露出的部分怎样变化，再读一读那段关于接纳的思考。
+    caption: 独立展厅围绕禅意潮汐水景雕塑池展开。文中把童年的环境比作水、走进社会比作踏上陆地；升降水面，体会同一座小岛露出的层次变化。
   - id: homepage
-    number: "16"
+    number: "14"
     title: 建站手记
     name: 个人网站的开篇
     code: FIRST POST
     article: why-i-maintain-a-personal-website
     accent: "#9dc4ff"
     action: 展开网站层次
-    caption: 把这座小小的网站拆成几层，看看照片、项目和文字各自待在哪里。这里放着第一篇文章，写下了当初给自己留一块网络空间的理由。
+    caption: 西南压轴展厅中央悬立着五层建筑切片装置，把个人网站拆解成基础设施、内容、影像与三维展馆层次。展开层次，读一读当初为自己留一块网络空间的想法。

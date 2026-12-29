@@ -451,6 +451,10 @@ async function start(){
         }
         if(album.open && code!=='KeyM'){album.shortcut(code);return}
         if(code==='KeyH' && !isCompact()) {world.classList.toggle('clean');return}
+        if(code==='KeyV' && ((mode==='walk' && locationId==='photo') || (mode==='inspect' && target?.id==='photo'))){
+            cycleAnimeWall()
+            return
+        }
         if(code==='KeyM'){if(menu.open)menu.close();else openMenu('mapPage');return}
         if(code==='Escape'||code==='KeyP'){
             if(mode==='inspect')leaveInspect()
@@ -475,12 +479,10 @@ async function start(){
         'arms-dev-process':'hardware',
         'mimir-dev-process':'ai',
         'mytime-dev-process':'ai',
-        'github-weekly-report':'ai',
         'hot-hits-dev-process':'ai',
         'obs-character-snap-demo':'ai',
         'https-beitian-xhx.github.io-personal-webpage-p-paper-format-tool':'ai',
         'ledger-app':'ai',
-        'bar-chart-race-template':'design',
         'photo-journal-web':'design',
         'none':'design',
         'why-i-maintain-a-personal-website':'design'
@@ -495,11 +497,9 @@ async function start(){
     function resolveArchiveCategory(post:Post,room?:Room):ArchiveCategory{
         if(Object.hasOwn(archiveCategoryByPost,post.id))return archiveCategoryByPost[post.id]
         if(room&&['freedom','starship','arms','models','whale'].includes(room.id))return 'hardware'
-        if(room&&['race','photo','essay','homepage'].includes(room.id))return 'design'
+        if(room&&['photo','essay','homepage'].includes(room.id))return 'design'
         return 'ai'
     }
-    const menuEyebrow=menu.querySelector<HTMLElement>('header .eyebrow')
-    const defaultMenuEyebrow=menuEyebrow?.textContent||'BEITIAN　 /　 ORBITAL GALLERY'
     const archiveFilters=document.getElementById('archive-filters')
     const archiveSearch=document.getElementById('archive-search') as HTMLInputElement | null
     const archiveCount=document.getElementById('archive-count')
@@ -636,9 +636,6 @@ async function start(){
         world.classList.remove('clean')
         opened=page
         menu.dataset.page=page
-        if(menuEyebrow){
-            menuEyebrow.textContent=page==='archive'||page==='reader'?'BEITIAN　 /　 ORBITAL ARCHIVE':defaultMenuEyebrow
-        }
         el('menuTitle').textContent=page==='mapPage'?'展馆地图':page==='settings'?'暂停游览':page==='reader'?'馆内阅读':archiveCount?'作品档案':'作品档案 · '+posts.length
         for(const id of ['mapPage','settings','archive','reader'])el(id).hidden=id!==page
         if(page==='mapPage'){
@@ -770,6 +767,19 @@ async function start(){
         track(id)
         updateHUD()
     }
+    const switchWallBtn=document.getElementById('switchWall') as HTMLButtonElement | null
+    function syncSwitchWallLabel(info?:{index:number;total:number;name:string}){
+        if(!switchWallBtn||!info)return
+        switchWallBtn.textContent=`切换画展 · ${info.name} (${info.index+1}/${info.total})`
+    }
+    function cycleAnimeWall(){
+        if(typeof kit.switchAnimeSet!=='function')return
+        const res=kit.switchAnimeSet()
+        syncSwitchWallLabel(res)
+        sound.hit(true)
+        notify(`照片墙已切换：${res.name} (${res.index+1}/${res.total})`)
+    }
+    if(switchWallBtn)switchWallBtn.onclick=cycleAnimeWall
     function inspectRoom(id:string){
         const room=byId[id]
         if(!room)return
@@ -790,6 +800,10 @@ async function start(){
         const post=posts.find(p=>p.id===target.article)
         album.prepare(target,post)
         button('viewShot').hidden=target.id!=='photo'||!photos.available
+        if(switchWallBtn){
+            switchWallBtn.hidden=target.id!=='photo'
+            if(target.id==='photo'&&typeof kit.animeSetInfo==='function')syncSwitchWallLabel(kit.animeSetInfo())
+        }
         el('article').hidden=!post
         button('article').onclick=post?()=>read(post):null
         el('demo').hidden=!target.demo
@@ -949,56 +963,112 @@ async function start(){
     }
     let last=performance.now(), lastHud=0, drawn=false, sampleTime=0, sampleCount=0, mainLoading=false
     let baseFocusIntensity:number|null=null
+    let baseSpotIntensity:number|null=null
+    let spotDirtyTime=0
     const focusPosTarget=new T.Vector3()
     const focusColorTarget=new T.Color()
     const focusAccentScratch=new T.Color()
-    const focusPresets:Record<string,{pos:[number,number,number];color:string;scale:number}>={
-        freedom:{pos:[0,11.5,-5.5],color:'#ffe8cc',scale:1},
-        starship:{pos:[-25.5,8.2,-7.5],color:'#cde8ff',scale:1},
-        arms:{pos:[25.2,5.2,-9.2],color:'#ffebd2',scale:.9},
-        mimir:{pos:[-8,6.2,22.5],color:'#e8deff',scale:.9},
-        models:{pos:[6.8,4.4,6.6],color:'#f4f7fa',scale:1.05},
-        whale:{pos:[8,6.2,22.5],color:'#bfe6ff',scale:.95},
-        mytime:{pos:[-9.5,4.6,6.6],color:'#ffd9ad',scale:.95},
-        lobby:{pos:[0,6.5,7.5],color:'#ffebd4',scale:.85}
+    const spotPosTarget=new T.Vector3()
+    const spotAimTarget=new T.Vector3()
+    const lastSpotBakedPos=new T.Vector3(1e9,1e9,1e9)
+    const lastSpotBakedAim=new T.Vector3(1e9,1e9,1e9)
+    type FocusPreset={
+        pos:[number,number,number]; color:string; scale:number
+        spotPos:[number,number,number]; targetPos:[number,number,number]; spotScale:number; angle:number
+    }
+    const focusPresets:Record<string,FocusPreset>={
+        freedom:{pos:[0,11.5,-5.5],color:'#ffe4be',scale:.92,spotPos:[6.5,16.5,-5.5],targetPos:[0,7.2,-16.5],spotScale:1.05,angle:.52},
+        starship:{pos:[-25.5,8.2,-7.5],color:'#cfe6ff',scale:.76,spotPos:[-21.2,11.4,-4.2],targetPos:[-29.0,4.2,-10.5],spotScale:.76,angle:.50},
+        arms:{pos:[25.2,5.2,-9.2],color:'#ffe6c6',scale:.86,spotPos:[22.5,8.8,-6.2],targetPos:[27.0,1.6,-10.0],spotScale:.94,angle:.48},
+        mimir:{pos:[-8,6.2,22.5],color:'#e6daff',scale:.84,spotPos:[-4.2,9.2,20.2],targetPos:[-8.0,2.2,23.2],spotScale:.92,angle:.50},
+        models:{pos:[6.8,4.4,6.6],color:'#f4f7fb',scale:.92,spotPos:[3.8,7.8,9.0],targetPos:[6.8,.95,6.8],spotScale:1.04,angle:.48},
+        whale:{pos:[10.5,6.4,22.2],color:'#b8e6ff',scale:.58,spotPos:[12.6,9.5,22.4],targetPos:[8.0,2.2,23.2],spotScale:.64,angle:.50},
+        mytime:{pos:[-9.5,4.6,6.6],color:'#ffd6a4',scale:.88,spotPos:[-6.2,7.8,9.0],targetPos:[-9.8,1.6,6.8],spotScale:.94,angle:.48},
+        news:{pos:[21.5,5.8,11.5],color:'#d4f4ff',scale:.88,spotPos:[18.8,8.6,12.2],targetPos:[21.5,1.6,9.5],spotScale:.88,angle:.50},
+        tracking:{pos:[32.5,5.8,7.6],color:'#ffe4be',scale:.88,spotPos:[29.6,8.6,12.2],targetPos:[32.5,1.5,9.5],spotScale:.88,angle:.50},
+        paper:{pos:[21.5,5.8,22.5],color:'#e0efff',scale:.88,spotPos:[18.8,8.6,27.0],targetPos:[21.5,1.5,24.5],spotScale:.86,angle:.50},
+        ledger:{pos:[32.5,5.8,22.5],color:'#ffedc6',scale:.88,spotPos:[29.8,8.6,27.0],targetPos:[32.5,1.5,24.5],spotScale:.90,angle:.50},
+        photo:{pos:[-35.5,5.4,10.2],color:'#fff1d8',scale:.92,spotPos:[-35.5,4.72,11.8],targetPos:[-35.5,1.3,9.5],spotScale:.60,angle:.68},
+        essay:{pos:[-22.5,5.6,7.8],color:'#e2dcff',scale:.86,spotPos:[-19.8,8.6,12.0],targetPos:[-22.5,1.4,9.5],spotScale:.90,angle:.52},
+        homepage:{pos:[-29,6.6,22.0],color:'#d8e8ff',scale:.66,spotPos:[-25.4,8.8,27.4],targetPos:[-29.0,1.7,24.5],spotScale:.60,angle:.52},
+        lobby:{pos:[0,6.5,7.5],color:'#ffe8c8',scale:.86,spotPos:[4.5,12.5,4.0],targetPos:[0,1.4,9.5],spotScale:.90,angle:.58}
     }
     function updateFocusLight(dt:number){
         const hallLights=scene.userData?.hallLights
         const light=hallLights?.focusLight
+        const spot=hallLights?.heroSpot
+        const spotTarget=hallLights?.heroSpotTarget
         if(!light||hallLights?.managedByRenderer)return
         if(baseFocusIntensity===null){
             const raw=typeof light.userData?.baseIntensity==='number'?light.userData.baseIntensity:light.intensity
             baseFocusIntensity=raw>0?raw:1
         }
+        if(spot && baseSpotIntensity===null){
+            baseSpotIntensity=spot.intensity>0?spot.intensity:62
+        }
         const zone=mode==='inspect'&&target?target.id:mode==='start'?'freedom':(locationId||'lobby')
         const preset=focusPresets[zone]
-        let scale=.85
+        let scale=.88, spotScale=.96, angle=.50
         if(preset){
             focusPosTarget.set(preset.pos[0],preset.pos[1],preset.pos[2])
             focusColorTarget.set(preset.color)
             scale=preset.scale
+            spotPosTarget.set(preset.spotPos[0],preset.spotPos[1],preset.spotPos[2])
+            spotAimTarget.set(preset.targetPos[0],preset.targetPos[1],preset.targetPos[2])
+            spotScale=preset.spotScale
+            angle=preset.angle
         }else if(zone in stations){
             const s=stations[zone]
             focusPosTarget.set(s.x,4.8,s.z+1.4)
-            focusColorTarget.set('#fff0dc')
+            focusColorTarget.set('#ffebd0')
             const room=byId[zone]
             if(room?.accent)focusColorTarget.lerp(focusAccentScratch.set(room.accent),.18)
+            spotPosTarget.set(s.x+3.2,8.4,s.z+2.8)
+            spotAimTarget.set(s.x,1.5,s.z)
         }else{
             focusPosTarget.set(0,6.5,7.5)
-            focusColorTarget.set('#ffebd4')
+            focusColorTarget.set('#ffe8c8')
+            spotPosTarget.set(4.5,12.5,4.0)
+            spotAimTarget.set(0,1.4,9.5)
         }
         const goalIntensity=baseFocusIntensity*scale
+        const goalSpot=spot?(baseSpotIntensity!*spotScale):0
         if(snapFocus||reduced||dt<=0){
             snapFocus=false
             light.position.copy(focusPosTarget)
             light.color.copy(focusColorTarget)
             light.intensity=goalIntensity
+            if(spot&&spotTarget){
+                spot.position.copy(spotPosTarget)
+                spotTarget.position.copy(spotAimTarget)
+                spot.color.copy(focusColorTarget)
+                spot.intensity=goalSpot
+                spot.angle=angle
+                lastSpotBakedPos.copy(spot.position)
+                lastSpotBakedAim.copy(spotTarget.position)
+                hallLights.needSpotShadow?.()
+            }
             return
         }
         const k=1-Math.exp(-3.6*dt)
         light.position.lerp(focusPosTarget,k)
         light.color.lerp(focusColorTarget,k)
         light.intensity+=(goalIntensity-light.intensity)*k
+        if(spot&&spotTarget){
+            spot.position.lerp(spotPosTarget,k)
+            spotTarget.position.lerp(spotAimTarget,k)
+            spot.color.lerp(focusColorTarget,k)
+            spot.intensity+=(goalSpot-spot.intensity)*k
+            spot.angle+=(angle-spot.angle)*k
+            spotDirtyTime+=dt
+            const moved=spot.position.distanceTo(lastSpotBakedPos)>.12||spotTarget.position.distanceTo(lastSpotBakedAim)>.12
+            if(moved && spotDirtyTime>=.06){
+                spotDirtyTime=0
+                lastSpotBakedPos.copy(spot.position)
+                lastSpotBakedAim.copy(spotTarget.position)
+                hallLights.needSpotShadow?.()
+            }
+        }
     }
     input('fps').onchange=()=>{
         el('rate').hidden=!input('fps').checked

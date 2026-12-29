@@ -188,6 +188,24 @@ for (const key of rooms.flatMap(r => [r.model, r.variant]).filter(Boolean)) {
     console.log(key, bin.length, size.toArray().map(a => a.toFixed(3)).join(' × '))
 }
 
+// Verify sculpted independent-hall exhibit prop GLBs under models/hall/props/*.glb
+const propDirs = [join(repoRoot, 'static/models/hall/props'), join(root, 'models/hall/props')]
+const propNames = new Set()
+for (const dir of propDirs) {
+    if (!existsSync(dir)) continue
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isFile() && extname(entry.name).toLowerCase() === '.glb') propNames.add(entry.name)
+    }
+}
+for (const fileName of [...propNames].sort()) {
+    const bin = readFileSync(asset(base + 'models/hall/props/' + fileName))
+    const { scene } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(new Uint8Array(bin).buffer, '')
+    scene.updateMatrixWorld()
+    const size = new Box3().setFromObject(scene, true).getSize(new Vector3())
+    assert.ok(Number.isFinite(size.length()) && Math.min(size.x, size.y, size.z) > .05, `props/${fileName} invalid bounds`)
+    console.log('props/' + fileName, bin.length, size.toArray().map(a => a.toFixed(3)).join(' × '))
+}
+
 const nav = navigatorGrid(canStand)
 const places = { lobby }
 for (const [id, { arrival: [x, z], yaw }] of Object.entries({ ...stations, library, lift })) {
@@ -209,11 +227,18 @@ for (const [id, { arrival: [x, z], yaw }] of Object.entries({ ...stations, libra
     }
 }
 
-for (const [x, z] of [[16, 9], [27, 2], [16, -10], [-16, -10], [-8.25, 14], [8.25, 14]]) assert.ok(canStand(x, z), 'closed door')
-for (const [x, z] of [[16, 13], [16, 1], [22, 2], [30, 32], [-16, 6], [16, 25], [19, 2]]) assert.ok(!canStand(x, z), 'wall gap')
-const a = { x: 13, z: 9 }, b = { x: 25, z: -1 }
-walk(a, 0, 0, 1, 5); walk(b, 0, -1, 0, 5)
-assert.ok(a.x > 17.9 && b.z > 3.9, 'cannot walk through the new portals')
+for (const [x, z] of [
+    [16, 9], [32.5, 2], [27, 9.5], [21.5, 17], [32.5, 17], [27, 24.5],
+    [-19.25, 2], [-16, 19.8], [-29, 9.2], [-22.5, 17],
+    [16, -10], [-16, -10], [-8.25, 14], [8.25, 14]
+]) assert.ok(canStand(x, z), `closed door at ${x},${z}`)
+for (const [x, z] of [
+    [16, 13], [16, 1], [22, 2], [27, 2], [30, 32], [-16, 6], [16, 25], [19, 2],
+    [-28, 2], [-29, 32], [-42, 17], [-35.5, 17], [-31.45, 9.5]
+]) assert.ok(!canStand(x, z), `wall gap at ${x},${z}`)
+const a = { x: 13, z: 9 }, b = { x: 32.5, z: -1 }, c = { x: -19.25, z: -1 }, d = { x: -13.5, z: 19.8 }
+walk(a, 0, 0, 1, 5); walk(b, 0, -1, 0, 5); walk(c, 0, -1, 0, 5); walk(d, 0, 0, -1, 5)
+assert.ok(a.x > 17.9 && b.z > 3.9 && c.z > 3.9 && d.x < -18.0, 'cannot walk through the new portals')
 
 let count = 0
 for (const burst of [false, true]) {

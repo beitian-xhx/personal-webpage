@@ -5,35 +5,56 @@ export type Exhibit = {
     x: number; z: number; y: number; radius: number; distance: number
     arrival: [number, number]; yaw: number; pitch: number
 }
-export const galleryIds = ['race','trending','news','tracking','paper','ledger','photo','essay','homepage']
+export const monumentIds = ['news','tracking','paper','ledger','photo','essay','homepage']
+export const galleryIds = monumentIds
 export const stations: Record<string, Exhibit> = {
-    freedom: { x: 0, z: -11.4, y: 8.6, radius: 6.8, distance: 19, arrival: [0, 5.65], yaw: 0, pitch: .34 },
-    starship: { x: -30, z: -11, y: 4.4, radius: 0, distance: 14.8, arrival: [-18, -6.9], yaw: 1.24, pitch: .21 },
-    arms: { x: 27, z: -10, y: 1.55, radius: 2.38, distance: 5.2, arrival: [22.3, -9], yaw: -1.36, pitch: -.06 },
-    mimir: { x: -8, z: 24, y: 3.2, radius: 3.05, distance: 8.3, arrival: [-8, 16.6], yaw: Math.PI, pitch: .19 },
-    models: { x: 7.6, z: 4.7, y: .65, radius: 3.23, distance: 6, arrival: [5.15, 10.2], yaw: -.42, pitch: -.15 },
-    whale: { x: 8, z: 24, y: 2.45, radius: 2.3, distance: 7.5, arrival: [8, 17.5], yaw: Math.PI, pitch: .12 },
-    mytime: { x: -10.67, z: 5.5, y: 1.91, radius: 2.09, distance: 5.36, arrival: [-8.48, 10.56], yaw: .409, pitch: .05 }
+    freedom:  { x: 0,     z: -11.4, y: 8.6,  radius: 6.8,  distance: 19,   arrival: [0, 5.65],       yaw: 0,       pitch: .34 },
+    starship: { x: -30,   z: -11,   y: 4.4,  radius: 0,    distance: 14.8, arrival: [-18, -6.9],     yaw: 1.24,    pitch: .21 },
+    arms:     { x: 27,    z: -10,   y: 1.55, radius: 2.38, distance: 5.2,  arrival: [22.3, -9],      yaw: -1.36,   pitch: -.06 },
+    mimir:    { x: -8,    z: 24,    y: 3.2,  radius: 3.05, distance: 8.3,  arrival: [-8, 16.6],      yaw: Math.PI, pitch: .19 },
+    models:   { x: 7.6,   z: 4.7,   y: .65,  radius: 3.23, distance: 6,    arrival: [5.15, 10.2],    yaw: -.42,    pitch: -.15 },
+    whale:    { x: 8,     z: 24,    y: 2.45, radius: 2.3,  distance: 7.5,  arrival: [8, 17.5],       yaw: Math.PI, pitch: .12 },
+    mytime:   { x: -10.67,z: 5.5,   y: 1.91, radius: 2.09, distance: 5.36, arrival: [-8.48, 10.56],  yaw: .409,    pitch: .05 },
+    news:     { x: 21.5,  z: 9.5,   y: 1.85, radius: 2.15, distance: 5.8,  arrival: [21.5, 14.0],    yaw: 0,       pitch: .10 },
+    tracking: { x: 32.5,  z: 9.5,   y: 1.85, radius: 2.15, distance: 5.8,  arrival: [32.5, 5.0],     yaw: Math.PI, pitch: .10 },
+    paper:    { x: 21.5,  z: 24.5,  y: 1.85, radius: 2.15, distance: 5.8,  arrival: [21.5, 20.0],    yaw: Math.PI, pitch: .10 },
+    ledger:   { x: 32.5,  z: 24.5,  y: 1.85, radius: 2.15, distance: 5.8,  arrival: [32.5, 20.0],    yaw: Math.PI, pitch: .10 },
+    photo:    { x: -35.5, z: 9.5,   y: 1.85, radius: 2.15, distance: 6.0,  arrival: [-35.5, 14.0],   yaw: 0,       pitch: .09 },
+    essay:    { x: -22.5, z: 9.5,   y: 1.65, radius: 2.15, distance: 5.8,  arrival: [-22.5, 5.0],    yaw: Math.PI, pitch: .06 },
+    homepage: { x: -29,   z: 24.5,  y: 2.0,  radius: 2.45, distance: 6.6,  arrival: [-29, 19.2],     yaw: Math.PI, pitch: .11 }
 }
-galleryIds.forEach((id,i)=>{
-    const x=20.3+6.7*(i%3),z=7.1+9.56*Math.floor(i/3)
-    // Look down the aisle between the two stands behind each kinetic sculpture.
-    const offset=i<3?0:(i%3===0?-1.29:1.29)
-    stations[id]={x,z,y:1.65,radius:1.73,distance:4.55,arrival:[x+offset,z+4.13],
-        yaw:Math.atan2(offset,4.13),pitch:0}
-})
 export const lobby = { x: -2.6, z: 10.6, yaw: -.12, pitch: .24 }
 export const eye = 1.65
 export const rooms: Record<string, Rect> = {
-    freedom: [0,-11.5,32,25], starship: [-29,-11,26,26], arms: [27,-11,22,26],
-    mimir: [-8,23,16,18], whale: [8,23,16,18], models: [10,7.5,12,13],
-    lobby: [0,7.5,8,13], mytime: [-10,7.5,12,13], gallery:[27,17,22,30]
+    freedom:  [0,-11.5,32,25],   starship: [-29,-11,26,26],  arms:     [27,-11,22,26],
+    mimir:    [-8,23,16,18],     whale:    [8,23,16,18],     models:   [10,7.5,12,13],
+    lobby:    [0,7.5,8,13],      mytime:   [-10,7.5,12,13],
+    news:     [21.5,9.5,11,15],  tracking: [32.5,9.5,11,15],
+    paper:    [21.5,24.5,11,15], ledger:   [32.5,24.5,11,15],
+    photo:    [-35.5,9.5,13,15], essay:    [-22.5,9.5,13,15],
+    homepage: [-29,24.5,26,15]
 }
 export const walls: Rect[] = [
-    [-2,-24,80,.52], [-42,-11,.5,26], [38,-11,.5,26],
-    [-29,2,26,.5], [19,2,6,.5], [35,2,6,.5], [38,17,.5,30], [27,32,22,.5],
-    [-16,-20.5,.6,7], [16,-20.5,.6,7], [-16,14.5,.6,35], [16,1,.6,8], [16,22.5,.6,19],
-    [0,32,32,.5], [0,23,.6,18], [0,14,7,.56], [-14.5,14,3,.56], [14.5,14,3,.56]
+    // Outer perimeter (80m x 56m: X in [-42, 38], Z in [-24, 32])
+    [-2,-24,80,.52], [-42,4,.5,56], [38,-11,.5,26], [38,17,.5,30], [-2,32,80,.5],
+    // North atrium side partitions
+    [-16,-20.5,.6,7], [16,-20.5,.6,7],
+    // West central spine (X = -16, with 4.6m portal between 04 mimir & 14 homepage at Z in [17.5, 22.1])
+    [-16,7.25,.6,20.5], [-16,27.05,.6,9.9],
+    // East central spine (X = +16, with 8m portal between 05 models & 08 news at Z in [5, 13])
+    [16,1,.6,8], [16,22.5,.6,19],
+    // South central partitions (04 mimir / 06 whale / archive desk)
+    [0,23,.6,18], [0,14,7,.56], [-14.5,14,3,.56], [14.5,14,3,.56],
+    // North border of SW wing (Z = 2, with 4.5m portal between 02 starship & 13 essay at X in [-21.5, -17.0])
+    [-31.75,2,20.5,.5], [-16.5,2,1,.5],
+    // North border of SE wing (Z = 2, with 5.6m portal between 03 arms & 09 tracking at X in [29.7, 35.3])
+    [22.85,2,13.7,.5], [36.65,2,2.7,.5],
+    // SE wing internal walls (4 independent 11x15m halls: 08 news, 09 tracking, 10 paper, 11 ledger)
+    [27,4.5,.56,5], [27,17,.56,10], [27,29.5,.56,5],
+    [17.5,17,3,.56], [27,17,6,.56], [36.5,17,3,.56],
+    // SW wing internal walls (12 photo has ONLY 1 east transition portal at X=-29 Z∈[7.4,11.0]; south wall Z=17 closed!)
+    [-29,4.7,.56,5.4], [-29,14,.56,6],
+    [-33.6,17,16.8,.56], [-17.9,17,3.8,.56]
 ]
 // Freestanding details use these same footprints for the floor plan and the collision tests.
 export const cargo: Rect[] = [
@@ -42,7 +63,9 @@ export const cargo: Rect[] = [
 ]
 export const service: Rect[] = [
     [-9.9,-17,2.4,3.4],[9.9,-17,2.4,3.4], [-30,-11,6.2,19],
-    [34.6,-9.8,2,10], [-8,30.9,13,1.7], [-14.65,24,2,9], [0,13.52,6.3,1.45]
+    [34.6,-9.8,2,10], [-8,30.9,13,1.7], [-14.65,26.2,2,6.2], [0,13.52,6.3,1.45],
+    [-31.45,9.5,.42,4.6],
+    [-21.2,27.6,4.6,.7], [-36.8,27.6,4.6,.7]
 ]
 export const lift = { x:-13.4, z:-5.4, top:12.8, end:-1.6, arrival:[-13.4,-2.6] }
 export const library = { x:0,z:13.52,arrival:[0,8.05] }
@@ -59,14 +82,25 @@ export function atLibrary(p:Point,yaw:number) {
     return Math.abs(p.x)<3.6 && p.z>7.2 && p.z<13 && Math.cos(yaw)<-.57
 }
 // The trim on the two sides of each gate protrudes past the regular wall.
-export const jambs: Rect[] = [[16,5,1.56,1.33],[16,13,1.56,1.33],[22,2,1.33,1.56],[32,2,1.33,1.56]]
+export const jambs: Rect[] = [
+    [16,5,1.56,1.33],[16,13,1.56,1.33],
+    [29.7,2,1.2,1.4],[35.3,2,1.2,1.4],
+    [-21.5,2,1.0,1.24],[-17,2,1.0,1.24],
+    [-16,17.5,1.24,1.0],[-16,22.1,1.24,1.0],
+    // SE wing internal portal jambs
+    [27,7,1.24,1.0],[27,12,1.24,1.0],[27,22,1.24,1.0],[27,27,1.24,1.0],
+    [19,17,1.0,1.24],[24,17,1.0,1.24],[30,17,1.0,1.24],[35,17,1.0,1.24],
+    // SW wing internal portal jambs (12 photo single east transition portal + 13<->14 portal)
+    [-29,7.4,1.0,1.0],[-29,11.0,1.0,1.0],
+    [-25.2,17,1.0,1.24],[-19.8,17,1.0,1.24]
+]
 for (const s of [-1,1]) {
     for (const z of [-17,-3]) jambs.push([s*16,z,1.56,1.33])
     for (const x of [3.5,13]) jambs.push([s*x,14,1.33,1.56])
 }
 const barriers:Rect[]=[-1,1].map(sign=>[lift.x+sign*1.35,lift.z,.13,2.8])
 const blockers = [...walls,...cargo,...service,...jambs,...barriers,[lift.x,lift.z-1.48,2.55,.36] as Rect]
-const pads = [stations.arms,stations.mimir,stations.whale,stations.mytime,...galleryIds.map(id=>stations[id])]
+const pads = [stations.arms,stations.mimir,stations.whale,stations.mytime,...monumentIds.map(id=>stations[id])]
 const stepOn = [{...stations.freedom,rise:.29},{...stations.models,rise:.085}]
 export function deckHeight(x:number,z:number) {
     for(const p of stepOn){
@@ -87,7 +121,6 @@ const airborne:Rect[]=[[-3.69,-4.15,1.63,2.8],[4.55,-1.31,1.64,2.62]]
 const chassis:Rect=[0,0,5.05,2.336]
 export function canStand(x: number, z: number, burst=false) {
     if (x < -41.1 || x > 37.1 || z < -23.1 || z > 31.1) return false
-    if (z > 1.2 && x < -15.15) return false
     if (blockers.some(box => inside(x,z,box,radius))) return false
     const ax=x-stations.models.x,az=z-stations.models.z
     if(inside(ax*.91712-az*.39861,ax*.39861+az*.91712,chassis,radius))return false
@@ -109,10 +142,11 @@ export function walk(p: Point, yaw: number, forward: number, side: number, dista
     }
 }
 export function locationOf(p: Point) {
-    if(p.x>16 && p.z>=2){
-        const col=p.x<23.65?0:p.x<30.35?1:2
-        const row=p.z<11.88?0:p.z<21.44?1:2
-        return galleryIds[row*3+col]
+    if (p.x > 16 && p.z >= 2) {
+        return p.z < 17 ? (p.x < 27 ? 'news' : 'tracking') : (p.x < 27 ? 'paper' : 'ledger')
+    }
+    if (p.x < -16 && p.z >= 2) {
+        return p.z < 17 ? (p.x < -29 ? 'photo' : 'essay') : 'homepage'
     }
     if (p.z >= 14) return p.x < 0 ? 'mimir' : 'whale'
     if (p.x < -16) return 'starship'
@@ -157,16 +191,17 @@ export function makeLift() {
 }
 export function nearExhibit(p: Point, yaw: number) {
     const id = locationOf(p)
-    const gallery=galleryIds.includes(id)
-    const choices = gallery?galleryIds:['lobby','freedom','models','mytime'].includes(id) ? ['models','mytime','freedom'] : [id]
+    // Prevent triggering Hall 12 inspect prompt from inside the east foyer vestibule behind the screen.
+    if (id === 'photo' && p.x > -31.6) return ''
+    const choices = ['lobby','freedom','models','mytime'].includes(id) ? ['models','mytime','freedom'] : [id]
     let result = '', best = -1
     for (const key of choices) {
         const s = stations[key]
         const dx = s.x-p.x, dz=s.z-p.z
         const dist = Math.hypot(dx,dz)
-        const front = dist<2.8 && !gallery ? 1 : (-Math.sin(yaw)*dx-Math.cos(yaw)*dz) / dist
-        const reach = gallery ? 5.65 : key === 'freedom' ? 18.1 : key === 'starship' ? 16 : s.radius+6
-        const score = front - dist/reach*(gallery?.51:.24)
+        const front = dist<2.8 ? 1 : (-Math.sin(yaw)*dx-Math.cos(yaw)*dz) / dist
+        const reach = key === 'freedom' ? 18.1 : key === 'starship' ? 16 : s.radius+6
+        const score = front - dist/reach*.24
         if (front>.56 && dist<=reach && score>best) { best=score; result=key }
     }
     return result
@@ -194,23 +229,37 @@ let hoveredMapId = ''
 let lastWide: WideSnapshot | null = null
 
 const labelLayout: Record<string, { x: number; z: number; maxW: number }> = {
-    freedom:  { x: 0,    z: -2.45, maxW: 16 },
-    starship: { x: -30,  z: -5.45, maxW: 16 },
-    arms:     { x: 27,   z: -4.65, maxW: 17 },
-    mimir:    { x: -8,   z: 28.65, maxW: 13.5 },
-    models:   { x: 9.75, z: 10.15, maxW: 11.2 },
-    whale:    { x: 8,    z: 28.65, maxW: 13.5 },
-    mytime:   { x: -9.8, z: 10.15, maxW: 9.2 }
+    freedom:  { x: 0,     z: -2.45, maxW: 16 },
+    starship: { x: -30,   z: -5.45, maxW: 16 },
+    arms:     { x: 27,    z: -4.65, maxW: 17 },
+    mimir:    { x: -8,    z: 28.65, maxW: 13.5 },
+    models:   { x: 10.2,  z: 10.65, maxW: 10.4 },
+    whale:    { x: 8,     z: 28.65, maxW: 13.5 },
+    mytime:   { x: -10.2, z: 10.65, maxW: 9.2 },
+    news:     { x: 21.5,  z: 14.35, maxW: 9.2 },
+    tracking: { x: 32.5,  z: 14.35, maxW: 9.2 },
+    paper:    { x: 21.5,  z: 29.35, maxW: 9.2 },
+    ledger:   { x: 32.5,  z: 29.35, maxW: 9.2 },
+    photo:    { x: -36.0, z: 14.35, maxW: 10.4 },
+    essay:    { x: -22.5, z: 14.35, maxW: 10.4 },
+    homepage: { x: -29,   z: 29.55, maxW: 14.5 }
 }
 
 const heroRadius: Record<string, number> = {
-    freedom: 6.35,
+    freedom:  6.35,
     starship: 3.3,
-    arms: 3.3,
-    mimir: 3.05,
-    models: 3.2,
-    whale: 3.05,
-    mytime: 2.8
+    arms:     3.3,
+    mimir:    3.05,
+    models:   3.2,
+    whale:    3.05,
+    mytime:   2.8,
+    news:     2.65,
+    tracking: 2.65,
+    paper:    2.65,
+    ledger:   2.65,
+    photo:    2.75,
+    essay:    2.75,
+    homepage: 3.15
 }
 
 function syncCanvasResolution(canvas: HTMLCanvasElement, wide: boolean) {
@@ -354,7 +403,7 @@ export function mapTarget(canvas: HTMLCanvasElement, event: MouseEvent) {
         ['library', library.x, library.z, 2.9],
         ['library', library.x, 16.0, 2.6],
         ...Object.entries(stations).map(([id, s]): [string, number, number, number] => [
-            id, s.x, s.z, galleryIds.includes(id) ? 2.85 : Math.max(3.35, heroRadius[id] ?? s.radius)
+            id, s.x, s.z, Math.max(3.15, heroRadius[id] ?? s.radius)
         ])
     ]
     let best = '', bestScore = Infinity
@@ -365,7 +414,22 @@ export function mapTarget(canvas: HTMLCanvasElement, event: MouseEvent) {
             best = id
         }
     }
-    return best
+    if (best) return best
+    // Tier 2: Chinese title label bounding boxes (clicking any room title jumps directly!)
+    for (const [id, pos] of Object.entries(labelLayout)) {
+        const halfW = Math.min(pos.maxW, 10.5) * 0.52 * unit
+        const halfH = 1.55 * unit
+        if (Math.abs(x - X(pos.x)) <= halfW && Math.abs(y - Y(pos.z)) <= halfH) {
+            return id
+        }
+    }
+    // Tier 3: Room floor slab fallback so clicking anywhere inside a hall slab navigates cleanly.
+    for (const [roomId, [rx, rz, rw, rd]] of Object.entries(rooms)) {
+        if (Math.abs(x - X(rx)) <= rw * 0.5 * unit && Math.abs(y - Y(rz)) <= rd * 0.5 * unit) {
+            return roomId
+        }
+    }
+    return ''
 }
 
 function drawCheckBadge(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, accent: string) {
@@ -567,7 +631,7 @@ export function drawMap(
 
         ctx.fillStyle = '#1b2e40'
         for (const [roomId, box] of Object.entries(rooms)) {
-            const activeRoom = roomId === currentId || (roomId === 'gallery' && galleryIds.includes(currentId))
+            const activeRoom = roomId === currentId
             ctx.fillStyle = activeRoom ? '#253e55' : '#192a3b'
             rect(box)
         }
@@ -595,11 +659,10 @@ export function drawMap(
         for (const m of markers) {
             const s = stations[m.id]
             const sx = X(s.x), sy = Y(s.z)
-            const isGallery = galleryIds.includes(m.id)
             const isActive = m.id === currentId
             const isSeen = visited.has(m.id)
 
-            const glowR = unit * (isGallery ? 1.85 : m.id === 'freedom' ? 4.4 : 2.7)
+            const glowR = unit * (m.id === 'freedom' ? 4.4 : 2.7)
             const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, glowR)
             glow.addColorStop(0, m.accent + (isActive ? '70' : isSeen ? '48' : '2c'))
             glow.addColorStop(1, m.accent + '00')
@@ -608,7 +671,7 @@ export function drawMap(
             ctx.arc(sx, sy, glowR, 0, Math.PI * 2)
             ctx.fill()
 
-            const dotR = Math.max(isGallery ? 2.1 : 2.8, unit * (isGallery ? 0.88 : m.id === 'freedom' ? 1.85 : 1.2))
+            const dotR = Math.max(2.7, unit * (m.id === 'freedom' ? 1.85 : 1.15))
             ctx.beginPath()
             ctx.arc(sx, sy, dotR, 0, Math.PI * 2)
             ctx.fillStyle = isActive ? '#ffffff' : isSeen ? m.accent : m.accent + '99'
@@ -679,10 +742,10 @@ export function drawMap(
         ctx.beginPath(); ctx.moveTo(0, Y(z)); ctx.lineTo(w, Y(z)); ctx.stroke()
     }
 
-    // Room floor slabs
+    // Room floor slabs (all 14 independent grand halls have equal architectural prominence)
     for (const [roomId, box] of Object.entries(rooms)) {
-        const isActiveRoom = roomId === currentId || (roomId === 'gallery' && galleryIds.includes(currentId))
-        ctx.fillStyle = isActiveRoom ? '#253b4f' : roomId === 'gallery' ? '#192a3a' : '#1e3143'
+        const isActiveRoom = roomId === currentId
+        ctx.fillStyle = isActiveRoom ? '#253b4f' : '#1e3143'
         rect(box)
     }
 
@@ -697,21 +760,6 @@ export function drawMap(
         const ph = Math.max(1.5, wb * unit)
         ctx.fillRect(X(wx) - pw / 2, Y(wz) - ph / 2, pw, ph)
     }
-
-    // Subtle zone header for the right wing (08-16)
-    ctx.save()
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.font = `600 ${Math.max(10, unit * 1.24)}px "Segoe UI", "Microsoft YaHei", sans-serif`
-    ctx.fillStyle = '#8db1ce'
-    ctx.fillText('08–16 作品长廊', X(27), Y(3.55), unit * 18)
-    ctx.strokeStyle = 'rgba(141, 177, 206, 0.24)'
-    ctx.lineWidth = Math.max(1, unit * 0.1)
-    ctx.beginPath()
-    ctx.moveTo(X(18.2), Y(4.45))
-    ctx.lineTo(X(35.8), Y(4.45))
-    ctx.stroke()
-    ctx.restore()
 
     // Active navigation route line (drawn under badges/player so labels stay crisp)
     if (path.length > 1) {
@@ -740,18 +788,17 @@ export function drawMap(
         ctx.restore()
     }
 
-    // Station badges
+    // Station badges (all 14 independent halls share equal hero badge styling and full room titles)
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     for (const m of markers) {
         const s = stations[m.id]
         const sx = X(s.x), sy = Y(s.z)
-        const isGallery = galleryIds.includes(m.id)
         const isVisited = visited.has(m.id)
         const isActive = m.id === currentId
         const isHovered = m.id === hoveredMapId
         const isTracked = m.id === trackedId
-        const r = (isGallery ? 2.25 : (heroRadius[m.id] ?? Math.max(3.2, s.radius))) * unit
+        const r = (heroRadius[m.id] ?? Math.max(2.65, s.radius)) * unit
 
         if (isHovered || isActive || isTracked) {
             ctx.beginPath()
@@ -769,31 +816,28 @@ export function drawMap(
         ctx.lineWidth = Math.max(1.3, unit * (isHovered || isActive ? 0.24 : isVisited ? 0.2 : 0.15))
         ctx.stroke()
 
-        const numSize = unit * (m.id === 'freedom' ? 2.35 : isGallery ? 1.62 : 1.95)
+        const numSize = unit * (m.id === 'freedom' ? 2.35 : 1.88)
         ctx.font = `700 ${numSize}px "Cascadia Mono", Consolas, monospace`
         ctx.fillStyle = isHovered || isActive || isVisited ? '#f7fbff' : m.accent
         ctx.fillText(m.number, sx, sy + unit * 0.06)
 
         if (isVisited) {
             const ang = -Math.PI / 4
-            const br = unit * (isGallery ? 0.68 : 0.8)
+            const br = unit * 0.76
             drawCheckBadge(ctx, sx + Math.cos(ang) * r * 0.96, sy + Math.sin(ang) * r * 0.96, br, m.accent)
         }
 
-        // Hero bays (01-07) render crisp room-clamped titles; right wing (08-16) stays clean numbered badges.
-        if (!isGallery) {
-            const pos = labelLayout[m.id] ?? { x: s.x, z: s.z + Math.max(3.2, s.radius) + 2.2, maxW: 14 }
-            const lx = X(pos.x), ly = Y(pos.z)
-            ctx.save()
-            ctx.font = `600 ${Math.max(11, unit * 1.62)}px "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif`
-            ctx.lineWidth = Math.max(2.6, unit * 0.44)
-            ctx.lineJoin = 'round'
-            ctx.strokeStyle = 'rgba(8, 17, 29, 0.92)'
-            ctx.strokeText(m.title, lx, ly, pos.maxW * unit)
-            ctx.fillStyle = isHovered || isActive ? '#ffffff' : '#e9f3fc'
-            ctx.fillText(m.title, lx, ly, pos.maxW * unit)
-            ctx.restore()
-        }
+        const pos = labelLayout[m.id] ?? { x: s.x, z: s.z + Math.max(3.0, s.radius) + 2.0, maxW: 11 }
+        const lx = X(pos.x), ly = Y(pos.z)
+        ctx.save()
+        ctx.font = `600 ${Math.max(10.5, unit * 1.52)}px "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif`
+        ctx.lineWidth = Math.max(2.4, unit * 0.42)
+        ctx.lineJoin = 'round'
+        ctx.strokeStyle = 'rgba(8, 17, 29, 0.92)'
+        ctx.strokeText(m.title, lx, ly, pos.maxW * unit)
+        ctx.fillStyle = isHovered || isActive ? '#ffffff' : '#e9f3fc'
+        ctx.fillText(m.title, lx, ly, pos.maxW * unit)
+        ctx.restore()
     }
 
     // Lift platform + non-overlapping shaft badge
