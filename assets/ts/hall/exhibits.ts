@@ -1,6 +1,7 @@
 import { projectWing } from './projects'
 import { studioCar } from './apollo'
 import { file } from './resources'
+import { fetchCachedBuffer } from './cache'
 import { canvasMap } from './render'
 import { stations } from './plan'
 import { robotics, knowledge } from './lab'
@@ -8,8 +9,18 @@ import type { Room } from './architecture'
 
 export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room[],
                                base:URL, needShadow:()=>void, notify:(s:string)=>void) {
-    const arm=robotics(T,scene,kit)
-    const graph=knowledge(T,scene,kit)
+    // Defer off-screen wing procedural builds (ARMS robot arm & Mimir knowledge graph) until after first paint
+    // or when the visitor approaches/enters those wings, eliminating startup geometry + shader compilation spikes.
+    let arm:ReturnType<typeof robotics>|null=null
+    let graph:ReturnType<typeof knowledge>|null=null
+    const ensureArm=()=>{
+        if(!arm){arm=robotics(T,scene,kit);needShadow()}
+        return arm
+    }
+    const ensureGraph=()=>{
+        if(!graph){graph=knowledge(T,scene,kit);needShadow()}
+        return graph
+    }
     const wing=(projectWing as any)(T,scene,kit,rooms,loader,base,needShadow)
     const loaded=new Map<string,any>()
     const pending=new Map<string,Promise<any>>()
@@ -277,11 +288,13 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
         if(key==='burst')root.visible=false
         return root
     }
-    function ensure(name:string) {
+    function ensure(name:string, opts?:{priority?:'high'|'low'; onProgress?:(loaded:number,total:number)=>void}) {
         if(loaded.has(name))return Promise.resolve(loaded.get(name))
         if(pending.has(name))return pending.get(name)!
         failed.delete(name)
-        const job=loader.loadAsync(file(base,'models/hall/'+name+'.glb'+(name==='apollo'?'?v=golden-dragon-1':'')))
+        const url=file(base,'models/hall/'+name+'.glb'+(name==='apollo'?'?v=golden-dragon-2':''))
+        const job=fetchCachedBuffer(url, opts)
+            .then(buf=>loader.parseAsync(buf,''))
             .then(async ({scene:model}:any)=>{
                 const root=install(name,model)
                 // Compile shaders asynchronously off the main thread before adding to the active scene.
@@ -333,19 +346,44 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
         }else if(id==='models'){
             if(studio)notify(studio.change())
             on=false
-        }else if(id==='arms')on=arm.toggle()
-        else if(id==='mimir')on=graph.toggle()
+        }else if(id==='arms')on=ensureArm().toggle()
+        else if(id==='mimir')on=ensureGraph().toggle()
         controls[id]=on
     }
     const disabled=matchMedia('(prefers-reduced-motion: reduce)').matches
     function tick(dt:number,camera:any,opening:boolean) {
-        studio?.tick(camera)
+        const cx=camera.position.x, cz=camera.position.z, cy=camera.position.y
+        const inSealedPhoto=!opening && cx<-29.3 && cx>-41.8 && cz>2.3 && cz<16.7 && cy<4.95
+        const inSEDeep=!opening && cx>16.4 && cz>16.5
+        const inSWDeep=!opening && cx<-16.4 && cz>2.5
+
+        if(!opening){
+            if(!arm && cx>8 && cz<6)ensureArm()
+            if(!graph && cx<6 && cz>8)ensureGraph()
+        }
+
+        // Conservative wall-occlusion culling for heavy hero GLBs (zero visual pop, big GPU/mirror savings!).
+        const freedomRoot=loaded.get('freedom')
+        const burstRoot=loaded.get('burst')
+        const freedomVisible=!inSealedPhoto && !inSEDeep
+        if(freedomRoot)freedomRoot.visible=freedomVisible && !controls.freedom
+        if(burstRoot)burstRoot.visible=freedomVisible && !!controls.freedom
+
+        const shipRoot=loaded.get('ship')
+        if(shipRoot)shipRoot.visible=!opening && !inSealedPhoto && !inSEDeep && (cx<16.2 && cz<16.5)
+
+        const apolloRoot=loaded.get('apollo')
+        if(apolloRoot)apolloRoot.visible=!inSealedPhoto && !inSWDeep && !(cx>27.2 && cz>17.2)
+
+        const whaleRoot=loaded.get('whale')
+        if(whaleRoot)whaleRoot.visible=!opening && !inSealedPhoto && !inSWDeep && !(cx>16.4 && cz<1.5)
+
+        if(apolloRoot?.visible)studio?.tick(camera,opening)
         wing.tick(dt,camera,opening)
         time+=dt
-        if(controls.arms)arm.tick(dt)
-        if(!disabled||controls.mimir)graph.tick(dt)
-        const whaleRoot=loaded.get('whale')
-        if(controls.whale && whaleRoot)whaleRoot.rotation.y+=dt*.52
+        if(controls.arms && arm)arm.tick(dt)
+        if(graph && (!disabled||controls.mimir))graph.tick(dt)
+        if(controls.whale && whaleRoot?.visible)whaleRoot.rotation.y+=dt*.52
         const targetPower=controls.starship?1:0
         if(drivePower!==targetPower || controls.starship){
             drivePower=disabled?targetPower:T.MathUtils.damp(drivePower,targetPower,9,dt)
@@ -383,5 +421,9 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
             }
         }
     }
-    return {tick,activate,label,loaded,failed,ensure,pending,picture:wing.picture}
+    function ensureProcedural(id:string){
+        if(id==='arms')ensureArm()
+        else if(id==='mimir')ensureGraph()
+    }
+    return {tick,activate,label,loaded,failed,ensure,pending,picture:wing.picture,ensureProp:wing.ensureProp,preloadNextProp:wing.preloadNextProp,ensureProcedural,isBurst:()=>!!controls.freedom}
 }

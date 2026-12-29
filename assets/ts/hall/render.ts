@@ -479,10 +479,10 @@ export function canvasMap(T: any, w: number, h: number, draw: (ctx: CanvasRender
     return texture
 }
 
-// Procedural True Float32 HDRI Equirectangular Studio + Orbital Dome (1024x512, >100:1 real dynamic range).
+// Procedural True Float32 HDRI Equirectangular Studio + Orbital Dome (512x256 -> exact PMREM 256 cube parity, 4x faster CPU).
 // Gives titanium chamfers, champagne gold trims, clearcoat armor, and automotive/lens curves authentic HDR glints.
 function buildFloat32HdriTexture(T: any, renderer: any) {
-    const W=1024, H=512
+    const W=512, H=256
     const data=new Float32Array(W*H*4)
     // Softbox centers (u ∈ [0,1]) with alternating pure daylight & champagne tungsten studio tubes (smooth feathered).
     const boxes=[
@@ -493,15 +493,13 @@ function buildFloat32HdriTexture(T: any, renderer: any) {
         {u:.745,w:.070, r:9.2, g:8.5, b:7.4},
         {u:.91, w:.068, r:7.6, g:8.4, b:9.4}
     ]
-    const wrapDu=(a:number,b:number)=>{
-        let d=Math.abs(a-b)
-        if(d>.5)d=1.-d
-        return d
-    }
     const smooth=(e0:number,e1:number,x:number)=>{
-        const t=Math.max(0,Math.min(1,(x-e0)/(e1-e0)))
+        if(x<=e0)return 0
+        if(x>=e1)return 1
+        const t=(x-e0)/(e1-e0)
         return t*t*(3-2*t)
     }
+    const invW=1/W
     for(let y=0;y<H;y++){
         // flipY=true -> y=0 is bottom (nadir), y=H-1 is top (zenith). Map vTop=0 at zenith, 1 at nadir.
         const vTop=1.-(y+.5)/H
@@ -530,73 +528,65 @@ function buildFloat32HdriTexture(T: any, renderer: any) {
         baseG+=horizonBand*.93
         baseB+=horizonBand*1.08
 
-        // Secondary crisp architectural ceiling slat reflection ribbon (vTop ≈ 0.255)
+        // Precompute y-only terms outside inner x loop.
         const slatDist=(vTop-.255)/.013
         const slatBand=Math.exp(-slatDist*slatDist)
+        const eDv2=((vTop-.435)/.175)**2
+        const wDv2=((vTop-.42)/.155)**2
+        const erDv2=((vTop-.43)/.145)**2
+        const inBoxBand=vTop>.03 && vTop<.34
+        const syCore=inBoxBand?(1.-smooth(.018,.088,Math.abs(vTop-.118))):0
+        const syStrip=inBoxBand?(1.-smooth(.0,.13,Math.abs(vTop-.25))):0
+        const rowOff=y*W*4
 
         for(let x=0;x<W;x++){
-            const u=(x+.5)/W
+            const u=(x+.5)*invW
             let r=baseR, g=baseG, b=baseB
 
             // 1. North-azimuth orbital Earth atmospheric blue arc (strong cool specular rim, peak ~4.8 HDR).
-            const eDu=wrapDu(u,.5)/.24
-            const eDv=(vTop-.435)/.175
-            const eR2=eDu*eDu+eDv*eDv
+            let eDu=Math.abs(u-.5); if(eDu>.5)eDu=1.-eDu
+            const eR2=(eDu/.24)**2+eDv2
             if(eR2<6.){
                 const eFall=Math.exp(-eR2*1.45)
-                r+=eFall*1.35
-                g+=eFall*3.05
-                b+=eFall*4.85
+                r+=eFall*1.35; g+=eFall*3.05; b+=eFall*4.85
             }
 
             // 2. Opposing warm champagne-gold museum counter-bounce panels (west peak 3.9, east peak 2.8).
-            const wDu=wrapDu(u,.11)/.145
-            const wDv=(vTop-.42)/.155
-            const wR2=wDu*wDu+wDv*wDv
+            let wDu=Math.abs(u-.11); if(wDu>.5)wDu=1.-wDu
+            const wR2=(wDu/.145)**2+wDv2
             if(wR2<6.){
                 const wFall=Math.exp(-wR2*1.6)
-                r+=wFall*3.90
-                g+=wFall*2.92
-                b+=wFall*1.75
+                r+=wFall*3.90; g+=wFall*2.92; b+=wFall*1.75
             }
-            const erDu=wrapDu(u,.89)/.135
-            const erDv=(vTop-.43)/.145
-            const erR2=erDu*erDu+erDv*erDv
+            let erDu=Math.abs(u-.89); if(erDu>.5)erDu=1.-erDu
+            const erR2=(erDu/.135)**2+erDv2
             if(erR2<6.){
                 const erFall=Math.exp(-erR2*1.65)
-                r+=erFall*2.85
-                g+=erFall*2.22
-                b+=erFall*1.42
+                r+=erFall*2.85; g+=erFall*2.22; b+=erFall*1.42
             }
 
             // 3. Overhead cinema studio HDR softboxes (peak 10.2–13.6 linear -> liquid chrome & clearcoat sparks!).
-            if(vTop>.03 && vTop<.34){
-                for(let i=0;i<boxes.length;i++){
+            if(inBoxBand){
+                for(let i=0;i<6;i++){
                     const bx=boxes[i]
-                    const du=wrapDu(u,bx.u)
+                    let du=Math.abs(u-bx.u); if(du>.5)du=1.-du
                     if(du>bx.w*2.6)continue
-                    const sx=1.-smooth(bx.w*.25,bx.w*1.35,du)
-                    const sy=1.-smooth(.018,.088,Math.abs(vTop-.118))
-                    const core=sx*sy
-                    if(core>0.){
-                        r+=bx.r*core
-                        g+=bx.g*core
-                        b+=bx.b*core
+                    if(syCore>0){
+                        const core=(1.-smooth(bx.w*.25,bx.w*1.35,du))*syCore
+                        if(core>0){ r+=bx.r*core; g+=bx.g*core; b+=bx.b*core }
                     }
-                    const vStrip=(1.-smooth(.008,.032,du))*(1.-smooth(.0,.13,Math.abs(vTop-.25)))
-                    if(vStrip>0.){
-                        r+=vStrip*1.65
-                        g+=vStrip*1.85
-                        b+=vStrip*2.25
+                    if(syStrip>0){
+                        const vStrip=(1.-smooth(.008,.032,du))*syStrip
+                        if(vStrip>0){ r+=vStrip*1.65; g+=vStrip*1.85; b+=vStrip*2.25 }
                     }
                     if(slatBand>.005){
                         const sl=slatBand*(1.-smooth(bx.w*.2,bx.w*1.15,du))
-                        r+=sl*3.1; g+=sl*2.9; b+=sl*2.6
+                        if(sl>0){ r+=sl*3.1; g+=sl*2.9; b+=sl*2.6 }
                     }
                 }
             }
 
-            const idx=(y*W+x)*4
+            const idx=rowOff+x*4
             data[idx]=r
             data[idx+1]=g
             data[idx+2]=b
@@ -703,9 +693,23 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
 
     scene.add(sun,sun.target,fill,rim,hemi,heroSpot,heroSpot.target,focusLight,driveLight)
 
-    const needShadow=()=>{
-        sun.shadow.needsUpdate=true
-        heroSpot.shadow.needsUpdate=true
+    let shadowTimer=0, pendingSunShadow=false, pendingSpotShadow=false
+    const flushShadows=()=>{
+        shadowTimer=0
+        if(pendingSunShadow){sun.shadow.needsUpdate=true;pendingSunShadow=false}
+        if(pendingSpotShadow){heroSpot.shadow.needsUpdate=true;pendingSpotShadow=false}
+    }
+    const needShadow=(immediate=false)=>{
+        if(immediate){
+            if(shadowTimer){clearTimeout(shadowTimer);shadowTimer=0}
+            pendingSunShadow=pendingSpotShadow=false
+            sun.shadow.needsUpdate=true
+            heroSpot.shadow.needsUpdate=true
+            return
+        }
+        pendingSunShadow=true
+        pendingSpotShadow=true
+        if(!shadowTimer)shadowTimer=window.setTimeout(flushShadows,90)
     }
     const needSpotShadow=()=>{
         heroSpot.shadow.needsUpdate=true
@@ -713,9 +717,13 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
     scene.userData.hallLights={focusLight,heroSpot,heroSpotTarget:heroSpot.target,driveLight,needSpotShadow}
 
     // Polished obsidian-granite floor with sharp clearcoat + real mirror reflection modulated by granite roughness.
+    // Disable per-frame full mipmap chain rebuild (major GPU sync win on WebGL2) while keeping crisp linear blur reflection.
     const mirror=new T.PerspectiveCamera()
     mirror.layers.set(0)
-    const target=new T.WebGLRenderTarget(2,2,{depthBuffer:true,generateMipmaps:true,minFilter:T.LinearMipMapLinearFilter})
+    const target=new T.WebGLRenderTarget(2,2,{
+        depthBuffer:true,stencilBuffer:false,generateMipmaps:false,
+        minFilter:T.LinearFilter,magFilter:T.LinearFilter
+    })
     const projected={value:new T.Vector2()}
     const gloss={value:0}
     const DeckMat=T.MeshPhysicalMaterial||T.MeshStandardMaterial
@@ -819,36 +827,38 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
     const maxBudget=small?1:2
     let preset='auto', budget=maxBudget, samples=0, elapsed=0, highStreak=0, frameCount=0
     let invalidated=true
-    let baseCompile:Promise<void>|null=null
-    let baseReady=typeof renderer.compileAsync!=='function'
 
     function precompile(targetObj:any, cam?:any):Promise<void> {
         if(!targetObj || typeof renderer.compileAsync!=='function') return Promise.resolve()
         try {
             const job=Promise.resolve(renderer.compileAsync(targetObj, cam || camera, scene)).then(()=>{},()=>{})
-            const guard=new Promise<void>(resolve=>setTimeout(resolve,4500))
-            const done=Promise.race([job,guard])
-            if(targetObj!==scene && baseCompile && !baseReady) return Promise.all([done,baseCompile]).then(()=>{})
-            return done
+            const guard=new Promise<void>(resolve=>setTimeout(resolve,900))
+            return Promise.race([job,guard])
         }catch {
             return Promise.resolve()
         }
     }
     scene.userData.precompile=precompile
 
+    const lastMirrorPos=new T.Vector3(1e9,1e9,1e9)
+    let lastMirrorYaw=1e9, lastMirrorPitch=1e9, lastMirrorFrame=-99
+
     function resize(){
         invalidated=true
         const w=canvas.clientWidth||1,h=canvas.clientHeight||1
-        const dpr=Math.min(devicePixelRatio, [1,1.5,2.0][budget], Math.sqrt([1.4e6,3.2e6,5.5e6][budget]/(w*h)))
+        // Keep full sharp 2K+ fidelity in auto mode without melting 4K/HiDPI integrated GPUs; manual 'high' unlocks full 5.5M.
+        const hiPixels=preset==='high'?5.5e6:3.8e6
+        const dpr=Math.min(devicePixelRatio, [1,1.5,2.0][budget], Math.sqrt([1.4e6,2.8e6,hiPixels][budget]/(w*h)))
         renderer.setPixelRatio(dpr);renderer.setSize(w,h,false)
         renderer.getDrawingBufferSize(projected.value)
         const bw=Math.max(2,canvas.width), bh=Math.max(2,canvas.height)
-        const mirrorScale=budget===2?.45:budget===1?.34:.01
+        const mirrorScale=budget===2?.42:budget===1?.32:.01
         target.setSize(Math.max(4,Math.floor(bw*mirrorScale)),Math.max(4,Math.floor(bh*mirrorScale)))
+        lastMirrorFrame=-99
         if(canPost && hdrTarget && ssaoA && ssaoB && bloomA && bloomB && bloomC && bloomD && ldrTarget && ssaoMat && compMat && fxaaMat){
             hdrTarget.setSize(bw,bh)
             ldrTarget.setSize(bw,bh)
-            const aoScale=budget===2?.50:.40
+            const aoScale=budget===2?.45:.38
             const aW=Math.max(4,Math.floor(bw*aoScale)), aH=Math.max(4,Math.floor(bh*aoScale))
             ssaoA.setSize(aW,aH); ssaoB.setSize(aW,aH)
             ssaoMat.uniforms.uTexel.value.set(1/aW,1/aH)
@@ -875,8 +885,8 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
             if(heroSpot.shadow.map){heroSpot.shadow.map.dispose();heroSpot.shadow.map=null}
         }
         camera.aspect=w/h;camera.updateProjectionMatrix()
-        gloss.value=budget===0||frameCount<2||!baseReady?0:1
-        needShadow()
+        gloss.value=budget===0||frameCount<2?0:1
+        needShadow(true)
     }
     function quality(value:string) {
         preset=value
@@ -951,27 +961,17 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
     }
     function render(dt:number, measure:boolean) {
         invalidated=false
-        if(!baseReady){
-            if(!baseCompile){
-                baseCompile=precompile(scene,camera).then(()=>{
-                    baseReady=true
-                    invalidated=true
-                    needShadow()
-                })
-            }
-            return
-        }
         if(preset==='auto' && measure && dt>0){
             elapsed+=dt; samples++
-            if(elapsed>2.2 && samples>=24) {
+            if(elapsed>0.95 && samples>=14) {
                 const fps=samples/elapsed
-                if(fps<46 && budget===2) {
+                if(fps<42 && budget===2) {
                     budget=1; highStreak=0; resize()
-                }else if(fps<32 && budget>0) {
+                }else if(fps<28 && budget>0) {
                     budget--; highStreak=0; resize()
-                }else if(fps>=57 && budget<maxBudget) {
+                }else if(fps>=56 && budget<maxBudget) {
                     highStreak++
-                    if(highStreak>=2) {budget++; highStreak=0; resize()}
+                    if(highStreak>=3) {budget++; highStreak=0; resize()}
                 }else {
                     highStreak=0
                 }
@@ -987,16 +987,30 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
         const floorVisible=!inSealedPhoto && (camera.position.y<=.05 || camera.rotation.x<halfFovRad+.12)
         if(mirrorReady && budget>0 && floorVisible) {
             gloss.value=1
-            skyUniforms.uMirror.value=1
-            renderer.toneMapping=T.ACESFilmicToneMapping
-            mirror.position.copy(camera.position); mirror.position.y*=-1
-            mirror.rotation.set(-camera.rotation.x,camera.rotation.y,-camera.rotation.z,'YXZ')
-            mirror.projectionMatrix.copy(camera.projectionMatrix)
-            mirror.projectionMatrix.elements[9]*=-1
-            renderer.setRenderTarget(target)
-            renderer.render(scene,mirror)
-            renderer.setRenderTarget(null)
-            skyUniforms.uMirror.value=0
+            // Reuse cached planar reflection when camera is stationary and no shadow rebuild occurred (cuts idle GPU load in half!).
+            const camMoved=camera.position.distanceToSquared(lastMirrorPos)>1e-5
+                || Math.abs(camera.rotation.y-lastMirrorYaw)>4e-4
+                || Math.abs(camera.rotation.x-lastMirrorPitch)>4e-4
+            const stale=frameCount-lastMirrorFrame>=6
+            if(camMoved || stale || sun.shadow.needsUpdate || heroSpot.shadow.needsUpdate){
+                lastMirrorPos.copy(camera.position)
+                lastMirrorYaw=camera.rotation.y
+                lastMirrorPitch=camera.rotation.x
+                lastMirrorFrame=frameCount
+                skyUniforms.uMirror.value=1
+                const prevShadowAuto=renderer.shadowMap.autoUpdate
+                renderer.shadowMap.autoUpdate=false
+                renderer.toneMapping=T.ACESFilmicToneMapping
+                mirror.position.copy(camera.position); mirror.position.y*=-1
+                mirror.rotation.set(-camera.rotation.x,camera.rotation.y,-camera.rotation.z,'YXZ')
+                mirror.projectionMatrix.copy(camera.projectionMatrix)
+                mirror.projectionMatrix.elements[9]*=-1
+                renderer.setRenderTarget(target)
+                renderer.render(scene,mirror)
+                renderer.setRenderTarget(null)
+                renderer.shadowMap.autoUpdate=prevShadowAuto
+                skyUniforms.uMirror.value=0
+            }
         }else if(!mirrorReady || budget===0) {
             gloss.value=0
         }

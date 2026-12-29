@@ -32,7 +32,7 @@ rooms:
     article: arms-dev-process
     action: 启动供料演示
     caption: 后排取料，前排交付。启动演示，观察夹爪如何在四组工位间搬运色块。这里用放大的简化机械臂演示流程，现场照片在工坊的展示墙上。
-    images: [workbench.png, target-cards.png, source-layers.png]
+    images: [workbench.webp, target-cards.webp, source-layers.webp]
   - id: mimir
     number: "04"
     title: 研究中枢

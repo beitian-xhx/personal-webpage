@@ -18,6 +18,9 @@
   <link rel="canonical" href="{{ .Permalink }}">
   <link rel="stylesheet" href="{{ $style.RelPermalink }}">
   <link rel="modulepreload" href="{{ "vendor/three/three.module.js" | relURL }}">
+  <link rel="modulepreload" href="{{ "vendor/three/GLTFLoader.js" | relURL }}">
+  <link rel="modulepreload" href="{{ "vendor/three/meshopt_decoder.module.js" | relURL }}">
+  <link rel="modulepreload" href="{{ "vendor/utils/BufferGeometryUtils.js" | relURL }}">
 </head>
 <body>
 <main id="world" data-base="{{ site.Home.RelPermalink }}" data-mode="start">

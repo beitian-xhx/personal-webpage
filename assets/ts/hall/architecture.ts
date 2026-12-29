@@ -1170,7 +1170,9 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         slot.mesh=artMesh
     }
     let animeSetIdx=0
+    let animeLoaded=false
     function applyAnimeSet(idx:number){
+        animeLoaded=true
         animeSetIdx=((idx%animePhotoSets.length)+animePhotoSets.length)%animePhotoSets.length
         const set=animePhotoSets[animeSetIdx]
         galleryAccentGlow.color.set(set.accent)
@@ -1183,13 +1185,17 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             const fitW=Math.min(slot.maxW,slot.maxH*ratio)
             const fitH=Math.min(slot.maxH,slot.maxW/ratio)
             slot.mesh.scale.set(fitW,fitH,1)
+            slot.mesh.visible=true
             const hadMap=!!slot.mesh.material.map
             slot.mesh.material.map=loadAnimeTex(item.file)
             if(!hadMap)slot.mesh.material.needsUpdate=true
         }
         return {index:animeSetIdx,total:animePhotoSets.length,name:set.name,accent:set.accent}
     }
-    applyAnimeSet(0)
+    // Defer downloading the 12 Hall 12 anime gallery artworks until the visitor approaches West Wing or enters Hall 12.
+    for(const slot of animeSlots){
+        if(slot.mesh)slot.mesh.visible=false
+    }
     const switchAnimeSet=(next?:number)=>applyAnimeSet(next===undefined?animeSetIdx+1:next)
     const animeSetInfo=()=>{
         const set=animePhotoSets[animeSetIdx]
@@ -1495,16 +1501,30 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         scope.root.add(m)
         return m
     }
-    function print(url:string,x:number,y:number,z:number,w:number,h:number,yaw:number,tint='#d2dce6',sill:any=plate){
+    const posterLoader=new T.TextureLoader()
+    const lazyPrintZones=new Map<string,Array<()=>void>>()
+    function print(zone:string,url:string,x:number,y:number,z:number,w:number,h:number,yaw:number,tint='#d2dce6',sill:any=plate){
         const s=Math.sin(yaw),c=Math.cos(yaw)
+        const targetScope=scope
         box(x,y,z,w+.34,h+.36,.16,frame,yaw)
         box(x+s*.05,y,z+c*.05,w+.1,h+.1,.07,dark,yaw)
         box(x,y-h/2-.14,z,w+.3,.028,.21,sill,yaw)
-        new T.TextureLoader().load(file(base,url),(map:any)=>{
-            const ratio=map.image.width/map.image.height
-            map.colorSpace=T.SRGBColorSpace; map.anisotropy=4
-            galleryBoard(map,x+s*.105,y,z+c*.105,Math.min(w,h*ratio),Math.min(h,w/ratio),yaw,tint)
-        },undefined,()=>text('IMAGE  /  OFFLINE',x+s*.105,y,z+c*.105,w*.7,.3,'#ffb767',yaw))
+        const load=()=>{
+            posterLoader.load(file(base,url),(map:any)=>{
+                const ratio=map.image.width/map.image.height
+                map.colorSpace=T.SRGBColorSpace; map.anisotropy=4
+                const prev=scope; scope=targetScope
+                galleryBoard(map,x+s*.105,y,z+c*.105,Math.min(w,h*ratio),Math.min(h,w/ratio),yaw,tint)
+                scope=prev
+            },undefined,()=>{
+                const prev=scope; scope=targetScope
+                text('IMAGE  /  OFFLINE',x+s*.105,y,z+c*.105,w*.7,.3,'#ffb767',yaw)
+                scope=prev
+            })
+        }
+        const list=lazyPrintZones.get(zone)
+        if(list)list.push(load)
+        else lazyPrintZones.set(zone,[load])
     }
     const armsPanels=[
         {z:-16.1,y:4.4,w:5.6,h:3.15},
@@ -1527,18 +1547,26 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         r.images?.forEach((f,i)=>{
             if(r.id==='freedom'&&freedomPanels[i]){
                 const fp=freedomPanels[i]
-                print(url+f,fp.x,fp.y,fp.z,fp.w,fp.h,fp.yaw,'#d6dfe8',brass)
+                print('freedom',url+f,fp.x,fp.y,fp.z,fp.w,fp.h,fp.yaw,'#d6dfe8',brass)
             }
             if(r.id==='mytime'&&mytimePanels[i]){
                 const mp=mytimePanels[i]
-                print(url+f,-15.25,mp.y,mp.z,mp.w,mp.h,half,'#cad6e4',colors.mytime)
+                print('mytime',url+f,-15.25,mp.y,mp.z,mp.w,mp.h,half,'#cad6e4',colors.mytime)
             }
             if(r.id==='arms'&&armsPanels[i]){
                 const ap=armsPanels[i]
-                print(url+f,37.3,ap.y,ap.z,ap.w,ap.h,-half,'#cfd9e3',brass)
+                print('arms',url+f,37.3,ap.y,ap.z,ap.w,ap.h,-half,'#cfd9e3',brass)
             }
-            if(r.id==='mimir')print(url+f,-13.2+i*5.17,3.1,31.24,4.56,2.86,Math.PI,'#556272',colors.mimir)
+            if(r.id==='mimir')print('mimir',url+f,-13.2+i*5.17,3.1,31.24,4.56,2.86,Math.PI,'#556272',colors.mimir)
         })
+    }
+    function warmupZone(zone:string){
+        if(zone==='photo'&&!animeLoaded)applyAnimeSet(animeSetIdx)
+        const jobs=lazyPrintZones.get(zone)
+        if(jobs){
+            lazyPrintZones.delete(zone)
+            for(const run of jobs)run()
+        }
     }
     // Bay 06 Blue Whale Deep-Sea Sanctuary: stepped architectural light ribs, bathymetric backdrop,
     // framed pelagic study anchors, and layered indirect ocean-blue wall-wash lighting.
@@ -1684,5 +1712,5 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             if(side<0)car.visible=!hide
         }
     }
-    return {pool,halo,text,metal,solid,sightline,car,switchAnimeSet,animeSetInfo}
+    return {pool,halo,text,metal,solid,sightline,car,switchAnimeSet,animeSetInfo,warmupZone}
 }

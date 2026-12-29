@@ -176,9 +176,12 @@ export function studioCar(T:any, root:any, center:any, base:URL) {
         item.used=stamp
         return item
     }
-    function tick(camera:any){
+    function tick(camera:any, opening=false){
         stamp++
         origin.copy(camera.position).applyMatrix4(inverse)
+        const distSq=origin.lengthSq()
+        // Avoid pulling 37 Cycles projection plates during the opening screen or from far-away wings (> 22m).
+        if(opening || distSq>484)return
         const angle=(Math.atan2(origin.x,origin.z)/turns+1)%1
         const pitch=Math.atan2(origin.y,Math.hypot(origin.x,origin.z))*360/turns
         weights.set(0,0,0,0)
@@ -196,7 +199,7 @@ export function studioCar(T:any, root:any, center:any, base:URL) {
             const index=Math.floor(angle*n),fraction=angle*n-index
             select(get(e,index,n),w*(1-fraction))
             select(get(e,index+1,n),w*fraction)
-            if(w>.55 && origin.lengthSq()<110){
+            if(w>.55 && distSq<144){
                 get(e,index+n-1,n);get(e,index+2,n)
             }
         }

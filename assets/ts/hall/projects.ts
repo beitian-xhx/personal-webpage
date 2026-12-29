@@ -1,5 +1,6 @@
 import { canvasMap } from './render'
 import { file } from './resources'
+import { fetchCachedBuffer } from './cache'
 import { stations } from './plan'
 import type { Room } from './architecture'
 
@@ -277,42 +278,81 @@ export function projectWing(
         return screen(tilt, 0, 0, .042, w, h, res, true)
     }
 
-    // Async mount for Blender 5.3 museum-grade centerpiece GLB sculptures (models/hall/props/exhibit-*.glb)
+    // Lazy + Cache-API-backed mount for Blender museum-grade centerpiece GLB sculptures (models/hall/props/exhibit-*.glb).
+    // Never competes with the main opening exhibit on first paint; loads immediately on approach, jump, or idle warm-up.
+    type PropJob = { load: (priority?: 'high' | 'low') => Promise<void>; started: boolean; done: boolean }
+    const propJobs = new Map<string, PropJob>()
+
     function mountProp(id: string, parent: any, onReady?: (model: any) => void, scale = 1) {
         if (!loader || !base) return
-        const url = file(base, 'models/hall/props/exhibit-' + id + '.glb')
-        loader.loadAsync(url).then(async ({ scene: model }: any) => {
-            if (scale !== 1) model.scale.setScalar(scale)
-            model.updateMatrixWorld(true)
-            const bounds = new T.Box3().setFromObject(model, true)
-            if (!bounds.isEmpty() && Number.isFinite(bounds.min.y)) {
-                model.position.y -= bounds.min.y
+        let pending: Promise<void> | null = null
+        const job: PropJob = {
+            started: false,
+            done: false,
+            load(priority: 'high' | 'low' = 'high') {
+                if (job.done) return Promise.resolve()
+                if (pending) return pending
+                job.started = true
+                const url = file(base, 'models/hall/props/exhibit-' + id + '.glb')
+                pending = fetchCachedBuffer(url, { priority })
+                    .then(buf => loader.parseAsync(buf, ''))
+                    .then(async ({ scene: model }: any) => {
+                        if (scale !== 1) model.scale.setScalar(scale)
+                        model.updateMatrixWorld(true)
+                        const bounds = new T.Box3().setFromObject(model, true)
+                        if (!bounds.isEmpty() && Number.isFinite(bounds.min.y)) {
+                            model.position.y -= bounds.min.y
+                        }
+                        model.userData.exhibitId = id
+                        model.userData.dynamic = true
+                        model.traverse((m: any) => {
+                            if (!m.isMesh) return
+                            m.userData.exhibitId = id
+                            m.castShadow = true
+                            m.receiveShadow = true
+                            const mats = Array.isArray(m.material) ? m.material : [m.material]
+                            for (const mt of mats) {
+                                if (!mt) continue
+                                mt.envMapIntensity = Math.max(mt.envMapIntensity || 1, 1.44)
+                                if ('clearcoat' in mt) {
+                                    mt.clearcoat = Math.max(mt.clearcoat || 0, .52)
+                                    mt.clearcoatRoughness = Math.min(mt.clearcoatRoughness ?? .2, .14)
+                                }
+                            }
+                        })
+                        const precompile = scene.userData?.precompile
+                        if (typeof precompile === 'function') await precompile(model)
+                        parent.add(model)
+                        onReady?.(model)
+                        job.done = true
+                        needShadow?.()
+                    })
+                    .catch((err: unknown) => {
+                        job.started = false
+                        console.error('无法加载展厅雕塑模型', id, err)
+                    })
+                    .finally(() => {
+                        pending = null
+                    })
+                return pending
             }
-            model.userData.exhibitId = id
-            model.userData.dynamic = true
-            model.traverse((m: any) => {
-                if (!m.isMesh) return
-                m.userData.exhibitId = id
-                m.castShadow = true
-                m.receiveShadow = true
-                const mats = Array.isArray(m.material) ? m.material : [m.material]
-                for (const mt of mats) {
-                    if (!mt) continue
-                    mt.envMapIntensity = Math.max(mt.envMapIntensity || 1, 1.44)
-                    if ('clearcoat' in mt) {
-                        mt.clearcoat = Math.max(mt.clearcoat || 0, .52)
-                        mt.clearcoatRoughness = Math.min(mt.clearcoatRoughness ?? .2, .14)
-                    }
-                }
-            })
-            const precompile = scene.userData?.precompile
-            if (typeof precompile === 'function') await precompile(model)
-            parent.add(model)
-            onReady?.(model)
-            needShadow?.()
-        }).catch((err: unknown) => {
-            console.error('无法加载展厅雕塑模型', id, err)
-        })
+        }
+        propJobs.set(id, job)
+    }
+
+    function ensureProp(id: string, priority: 'high' | 'low' = 'high') {
+        const job = propJobs.get(id)
+        return job ? job.load(priority) : Promise.resolve()
+    }
+
+    function preloadNextProp(): Promise<boolean> {
+        for (const id of MONUMENT_IDS) {
+            const job = propJobs.get(id)
+            if (job && !job.started && !job.done) {
+                return job.load('low').then(() => true)
+            }
+        }
+        return Promise.resolve(false)
     }
 
     function setup(id: string, fn: (p: any, light: any, color: string) => Activity) {
@@ -322,6 +362,7 @@ export function projectWing(
         const py = PLINTH_Y[id] ?? .26
         const parent = group(scene, s.x, py, s.z)
         parent.userData.exhibitId = id
+        parent.visible = false
         exhibits[id] = parent
         if (id === 'mytime') {
             parent.rotation.y = .41
@@ -1497,8 +1538,12 @@ export function projectWing(
                 else visible = nearby < 24
             }
             e.visible = visible
-            if (e.visible) activities[id]?.tick?.(dt)
+            if (visible) {
+                const job = propJobs.get(id)
+                if (job && !job.started && !job.done) void job.load('high')
+                activities[id]?.tick?.(dt)
+            }
         }
     }
-    return { activities, tick, picture }
+    return { activities, tick, picture, ensureProp, preloadNextProp }
 }

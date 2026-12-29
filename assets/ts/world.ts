@@ -2,6 +2,7 @@ import { renderPost } from './hall/reader'
 import { photography } from './hall/photography'
 import { albumViewer } from './hall/album'
 import { file } from './hall/resources'
+import { prefetchBuffer, isConstrainedNetwork } from './hall/cache'
 import { navigatorGrid,deckGuide,distance } from './hall/navigation'
 import { frameExhibit } from './hall/framing'
 import { createRenderer } from './hall/render'
@@ -83,7 +84,14 @@ async function start(){
         if(r.model)modelToRoom[r.model]=r.id
         if(r.variant)modelToRoom[r.variant]=r.id
     }
-    setBoot(12,'正在加载三维引擎…',{done:false,failed:false})
+    const initial=new URLSearchParams(location.search).get('exhibit')||''
+    const initialModel=Object.hasOwn(byId,initial)?byId[initial].model||'':''
+    // Start downloading the hero GLB in parallel with Three.js & GLTFLoader modules immediately!
+    const earlyHero=initialModel||'freedom'
+    prefetchBuffer(file(base,'models/hall/'+earlyHero+'.glb'+(earlyHero==='apollo'?'?v=golden-dragon-2':'')),'high')
+
+    const nextPaint=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()))
+    setBoot(14,'正在加载三维引擎与主模型…',{done:false,failed:false})
     const local=(name:string)=>file(base,'vendor/three/'+name)
     const [T,{GLTFLoader},{MeshoptDecoder}]=await Promise.all([
         import(local('three.module.js')), import(local('GLTFLoader.js')), import(local('meshopt_decoder.module.js'))
@@ -92,9 +100,12 @@ async function start(){
     if(!canvas.getContext('webgl2',{antialias:true,powerPreference:'high-performance',alpha:false})){
         fatal('请在浏览器中开启 WebGL 2 和硬件加速，再重新载入。');return
     }
-    setBoot(38,'正在构建展馆空间…')
+    setBoot(32,'正在初始化渲染管线…')
+    await nextPaint()
     const view=createRenderer(T,canvas)
     const {scene,camera,needShadow}=view
+    setBoot(44,'正在构建展馆空间…')
+    await nextPaint()
     const archMats=createArchitecturalMaterials(T,view.renderer,base)
     if(view.deck)archMats.applyFloorPBR(view.deck,20,14)
     const kit=stationInterior(T,scene,rooms,posts,base,archMats)
@@ -112,7 +123,7 @@ async function start(){
     const env=buildEnvironment({T,scene,renderer:view.renderer,materials:archMats,rooms})
     const baseChildren=new Set<any>(scene.children)
     const collection=createExhibits(T,scene,kit,new GLTFLoader().setMeshoptDecoder(MeshoptDecoder),rooms,base,needShadow,notify)
-    const burstPose=()=>!!collection.loaded.get('burst')?.visible
+    const burstPose=()=>collection.isBurst()
     const pageAbort=new AbortController()
     const pageSig={signal:pageAbort.signal}
     const sound=footsteps(input('sound'))
@@ -740,8 +751,11 @@ async function start(){
             Object.assign(player,{x,z,yaw:id==='lift'?0:Math.PI,pitch:id==='lift'?.045:.105})
         }else if(s){
             Object.assign(player,{x:s.arrival[0],z:s.arrival[1],yaw:s.yaw,pitch:s.pitch})
+            kit.warmupZone?.(id)
+            collection.ensureProcedural?.(id)
+            void collection.ensureProp?.(id,'high')
             const name=byId[id].model
-            if(name)void collection.ensure(name)
+            if(name)void collection.ensure(name,{priority:'high'})
         }else Object.assign(player,lobby)
         locationId='';near='';foot=gait=sway=elevation=verticalSpeed=0
         snapFocus=true
@@ -764,6 +778,10 @@ async function start(){
         }
         if(mode==='inspect')leaveInspect()
         menu.close()
+        kit.warmupZone?.(id)
+        void collection.ensureProp?.(id,'high')
+        const destModel=byId[id]?.model
+        if(destModel)void collection.ensure(destModel,{priority:'high'})
         track(id)
         updateHUD()
     }
@@ -869,8 +887,16 @@ async function start(){
             el('location').textContent=r?r.title:'中央大厅'
             el('sector').textContent=r?r.number+' / '+r.code:'00 / CENTRAL DECK'
             world.style.setProperty('--accent',r?.accent||'#ffae47')
+            kit.warmupZone?.(current)
+            collection.ensureProcedural?.(current)
+            void collection.ensureProp?.(current,'high')
             const model=r?.model
-            if(model&&!collection.failed.has(model))void collection.ensure(model)
+            if(model&&!collection.failed.has(model))void collection.ensure(model,{priority:'high'})
+        }
+        // Anticipatory proximity warm-up so adjacent wings/models are ready before the visitor crosses doorways.
+        if(player.x<-14 && player.z>-2)kit.warmupZone?.('photo')
+        if(player.x>1.5 && player.z>-2 && !collection.loaded.has('apollo') && !collection.failed.has('apollo')){
+            void collection.ensure('apollo',{priority:'high'})
         }
         const display=elevator.moving?'升降梯 · '+elevator.height.toFixed(1)+' m':elevator.upper?'高架步道 · 12.8 m':byId[current]?.title||'中央大厅'
         if(el('location').textContent!==display)el('location').textContent=display
@@ -1061,8 +1087,8 @@ async function start(){
             spot.intensity+=(goalSpot-spot.intensity)*k
             spot.angle+=(angle-spot.angle)*k
             spotDirtyTime+=dt
-            const moved=spot.position.distanceTo(lastSpotBakedPos)>.12||spotTarget.position.distanceTo(lastSpotBakedAim)>.12
-            if(moved && spotDirtyTime>=.06){
+            const moved=spot.position.distanceTo(lastSpotBakedPos)>.22||spotTarget.position.distanceTo(lastSpotBakedAim)>.22
+            if(moved && spotDirtyTime>=.14){
                 spotDirtyTime=0
                 lastSpotBakedPos.copy(spot.position)
                 lastSpotBakedAim.copy(spotTarget.position)
@@ -1151,8 +1177,6 @@ async function start(){
         last=performance.now()
         if(!rafId)rafId=requestAnimationFrame(frame)
     },pageSig)
-    const initial=new URLSearchParams(location.search).get('exhibit')||''
-    const initialModel=Object.hasOwn(byId,initial)?byId[initial].model||'':''
     if(Object.hasOwn(destinations,initial)){
         jump(initial)
         lastGuide=performance.now()
@@ -1181,14 +1205,34 @@ async function start(){
         })
     }
     // Start rendering immediately so the orbital sky and hall architecture preview while GLBs stream.
-    setBoot(58,'正在载入主展品 · 自由高达…',{done:false,failed:false})
+    setBoot(56,'正在载入主展品 · 自由高达…',{done:false,failed:false})
     rafId=requestAnimationFrame(frame)
+    let earlyUnlockTimer=0
     async function loadMain(){
         if(mainLoading)return
         mainLoading=true
         if(bootRetry)bootRetry.disabled=true
-        setBoot(Math.max(58,bootPercent),'正在载入主展品 · 自由高达…',{done:false,failed:false})
-        const root=await collection.ensure('freedom')
+        setBoot(Math.max(56,bootPercent),'正在载入主展品 · 自由高达…',{done:false,failed:false})
+        // Never trap visitors on slow networks: allow entering the hall early after 2.4s while Freedom finishes streaming.
+        clearTimeout(earlyUnlockTimer)
+        earlyUnlockTimer=window.setTimeout(()=>{
+            if(!drawn && enter.disabled && !pageAbort.signal.aborted){
+                enter.disabled=false
+                enter.querySelector('span')!.textContent='先行入馆'
+            }
+        },2400)
+        const root=await collection.ensure('freedom',{
+            priority:'high',
+            onProgress(loaded,total){
+                if(!mainLoading)return
+                if(total>0){
+                    const ratio=clamp(loaded/total,0,1)
+                    const pct=56+ratio*38
+                    setBoot(pct,`正在载入主展品 · 自由高达 ${Math.round(ratio*100)}%`)
+                }
+            }
+        })
+        clearTimeout(earlyUnlockTimer)
         mainLoading=false
         if(bootRetry)bootRetry.disabled=false
         if(root&&collection.loaded.has('freedom')){
@@ -1208,19 +1252,40 @@ async function start(){
     if(bootRetry)bootRetry.onclick=()=>{void loadMain()}
     // Prioritize the deep-linked exhibit if any, otherwise load freedom.glb alone first.
     if(initialModel&&initialModel!=='freedom'){
-        await collection.ensure(initialModel)
+        await collection.ensure(initialModel,{priority:'high'})
         await waitFrames(3,120,pageAbort.signal)
     }
     await loadMain()
-    // Stagger heavy secondary GLBs one-by-one with frame breathers after boot settles
-    // to prevent concurrent meshopt decode + GPU upload freezes on first paint.
-    await waitFrames(3,280,pageAbort.signal)
-    const secondary=['ship','apollo','whale']
-    for(const key of secondary){
-        if(pageAbort.signal.aborted)break
-        if(collection.loaded.has(key)||collection.failed.has(key))continue
-        await collection.ensure(key)
-        await waitFrames(3,90,pageAbort.signal)
+    // Warm up visible atrium wall posters immediately after hero model settles.
+    kit.warmupZone?.('freedom')
+    if(!isConstrainedNetwork()){
+        // Stagger lightweight models first (ship 218KB, whale 309KB), then procedural bays & props, then apollo (3.58MB).
+        await waitFrames(6,420,pageAbort.signal)
+        collection.ensureProcedural?.('arms')
+        await waitFrames(3,120,pageAbort.signal)
+        collection.ensureProcedural?.('mimir')
+        await waitFrames(3,120,pageAbort.signal)
+        for(const key of ['ship','whale']){
+            if(pageAbort.signal.aborted)break
+            if(collection.loaded.has(key)||collection.failed.has(key))continue
+            await collection.ensure(key,{priority:'low'})
+            await waitFrames(5,220,pageAbort.signal)
+        }
+        for(const z of ['mytime','arms','mimir']){
+            if(pageAbort.signal.aborted)break
+            kit.warmupZone?.(z)
+            await waitFrames(4,160,pageAbort.signal)
+        }
+        while(!pageAbort.signal.aborted){
+            const more=await collection.preloadNextProp?.()
+            if(!more)break
+            await waitFrames(5,200,pageAbort.signal)
+        }
+        if(!pageAbort.signal.aborted && !collection.loaded.has('apollo') && !collection.failed.has('apollo')){
+            await collection.ensure('apollo',{priority:'low'})
+            await waitFrames(5,240,pageAbort.signal)
+        }
+        if(!pageAbort.signal.aborted)kit.warmupZone?.('photo')
     }
 }
 
