@@ -72,10 +72,8 @@ function add(name, origin = site) {
     data[path] = [type, readFileSync(disk(name, origin)).toString('base64')]
 }
 
-for (const path of ['three/three.module.js', 'three/meshopt_decoder.module.js', 'utils/BufferGeometryUtils.js', 'three/GLTFLoader.js']) {
-    add('vendor/' + path)
-}
-
+// Tree-shaken single-bundle builds inline Three.js/GLTFLoader/MeshoptDecoder into the entry script;
+// only embed external vendor ES modules if the entry bundle still imports them dynamically.
 const postById = new Map(posts.map(post => [post.id, post]))
 for (const room of rooms) {
     for (const key of [room.model, room.variant]) {
@@ -111,9 +109,11 @@ for (const rel of hallTextures) add('textures/hall/' + rel)
 const hallProps = listByExt(join(root, 'models/hall/props'), '.glb')
 for (const rel of hallProps) add('models/hall/props/' + rel)
 
-// Embed story template images using each post's URL as base (matching reader.ts), plus any other local <img>.
+// Embed story templates (either already inline in hall/index.html or loaded from external fingerprinted storyUrl fragments)
+// so the portable single-file edition keeps all 12 articles readable completely offline with zero network calls.
 const templateRe = /<template\b[^>]*\sid\s*=\s*(?:"story-([^"]+)"|'story-([^']+)'|story-([^\s>]+))[^>]*>([\s\S]*?)<\/template>/gi
 const seenTemplates = new Set()
+const injectedTemplates = []
 for (const match of html.matchAll(templateRe)) {
     const id = match[1] ?? match[2] ?? match[3]
     seenTemplates.add(id)
@@ -123,6 +123,18 @@ for (const match of html.matchAll(templateRe)) {
         const src = attrValue(imgTag, 'src')
         if (src) add(src, baseUrl)
     }
+}
+for (const post of posts) {
+    if (seenTemplates.has(post.id)) continue
+    assert.ok(post.storyUrl, `Post "${post.id}" missing both inline template and storyUrl`)
+    const content = readFileSync(disk(post.storyUrl), 'utf8')
+    const baseUrl = new URL(post.url, site)
+    for (const [imgTag] of content.matchAll(/<img\b[^>]*>/gi)) {
+        const src = attrValue(imgTag, 'src')
+        if (src) add(src, baseUrl)
+    }
+    injectedTemplates.push(`<template id="story-${post.id}">${content}</template>`)
+    seenTemplates.add(post.id)
 }
 for (const [imgTag] of html.matchAll(/<img\b[^>]*>/gi)) {
     const src = attrValue(imgTag, 'src')
@@ -148,6 +160,11 @@ for (const [tag] of html.matchAll(moduleScriptRe)) {
 }
 assert.ok(entryScriptTag && entryScriptSrc, 'Missing entry <script type="module" src="..."> in hall/index.html')
 const code = readFileSync(disk(entryScriptSrc), 'utf8')
+if (code.includes('vendor/three/three.module.js')) {
+    for (const path of ['three/three.module.js', 'three/meshopt_decoder.module.js', 'utils/BufferGeometryUtils.js', 'three/GLTFLoader.js']) {
+        add('vendor/' + path)
+    }
+}
 
 const iconTag = findTag(html, 'link', tag => attrValue(tag, 'rel')?.toLowerCase() === 'icon')
 assert.ok(iconTag, 'Missing favicon <link rel="icon"> in hall/index.html')
@@ -161,10 +178,14 @@ assert.ok(/(?<=\s)data-base\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i.test(html), 'Mis
 
 html = html
     .replace(/<head\b[^>]*>/i, match => match + '<base href="' + site.href + '">')
+    .replace(/<script\b[^>]*\sid\s*=\s*(?:"hall-early-boot"|'hall-early-boot'|hall-early-boot(?=[\s>]))[^>]*>[\s\S]*?<\/script>/i, '')
     .replace(/(?<=\s)data-base\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'data-base="' + site.href + '"')
+    .replace(/\s+data-sw\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '')
+    .replace(/\s+data-cdn-sha\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '')
     .replace(styleTag, () => '<style>' + css + '</style>')
-    .replace(/<link\b[^>]*>/gi, tag => attrValue(tag, 'rel')?.toLowerCase() === 'modulepreload' ? '' : tag)
+    .replace(/<link\b[^>]*>/gi, tag => /^(?:modulepreload|preload)$/i.test(attrValue(tag, 'rel') || '') ? '' : tag)
     .replace(iconTag, () => '<link rel="icon" href="data:image/svg+xml;base64,' + icon + '">')
+    .replace(/(<script\b[^>]*\sid\s*=\s*(?:"world-data"|'world-data'|world-data(?=[\s>]))[^>]*>)/i, (_, tag) => injectedTemplates.join('') + tag)
     .replace(entryScriptTag, () => '<script>(' + escapeScript(bootstrap.toString()) + ')(' + JSON.stringify(data) +
         ',' + JSON.stringify(site.href) + ')</script><script type="module">' + escapeScript(code) + '</script>')
     .replace('打开原网页 ↗', '访问网站 ↗')

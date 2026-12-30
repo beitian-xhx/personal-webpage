@@ -1,10 +1,26 @@
 {{- $hall := hugo.Data.hall -}}
 {{- $style := resources.Get "scss/world.scss" | css.Sass | minify | fingerprint -}}
 {{- $script := resources.Get "ts/world.ts" | js.Build (dict "minify" hugo.IsProduction "target" "es2020") | fingerprint -}}
+{{- $buildHash := substr (sha256 (printf "%s|%s" $style.RelPermalink $script.RelPermalink)) 0 12 -}}
+{{- $sw := resources.Get "js/hall-sw.js" | resources.ExecuteAsTemplate "hall/sw.js" (dict "buildHash" $buildHash "pageUrl" .RelPermalink "styleUrl" $style.RelPermalink "scriptUrl" $script.RelPermalink) -}}
 {{- $posts := where site.RegularPages "Section" "post" -}}
 {{- $archive := slice -}}
 {{- range $posts.ByDate.Reverse -}}
-    {{- $archive = $archive | append (dict "title" .Title "summary" .Description "url" .RelPermalink "date" (.Date.Format "2006.01.02") "id" .File.ContentBaseName) -}}
+    {{- $storyRes := resources.FromString (printf "hall/stories/%s.html" .File.ContentBaseName) .Content | fingerprint -}}
+    {{- $archive = $archive | append (dict "title" .Title "summary" .Description "url" .RelPermalink "storyUrl" $storyRes.RelPermalink "date" (.Date.Format "2006.01.02") "id" .File.ContentBaseName) -}}
+{{- end -}}
+{{- $modelBytes := dict -}}
+{{- $roomModels := dict -}}
+{{- range $hall.rooms -}}
+    {{- if .model -}}{{- $roomModels = merge $roomModels (dict .id .model) -}}{{- end -}}
+    {{- range (slice .model .variant) -}}
+        {{- if . -}}
+            {{- $f := printf "static/models/hall/%s.glb" . -}}
+            {{- if fileExists $f -}}
+                {{- $modelBytes = merge $modelBytes (dict . (os.Stat $f).Size) -}}
+            {{- end -}}
+        {{- end -}}
+    {{- end -}}
 {{- end -}}
 <!doctype html>
 <html lang="zh-CN">
@@ -17,13 +33,11 @@
   <link rel="icon" href="{{ "favicon.svg" | relURL }}">
   <link rel="canonical" href="{{ .Permalink }}">
   <link rel="stylesheet" href="{{ $style.RelPermalink }}">
-  <link rel="modulepreload" href="{{ "vendor/three/three.module.js" | relURL }}">
-  <link rel="modulepreload" href="{{ "vendor/three/GLTFLoader.js" | relURL }}">
-  <link rel="modulepreload" href="{{ "vendor/three/meshopt_decoder.module.js" | relURL }}">
-  <link rel="modulepreload" href="{{ "vendor/utils/BufferGeometryUtils.js" | relURL }}">
+  <link rel="modulepreload" href="{{ $script.RelPermalink }}">
+  <script id="hall-early-boot">(function(){if(window.hallFile)return;try{var m={{ $roomModels | jsonify | safeJS }},q=new URLSearchParams(location.search).get('exhibit')||'',k=(q&&m[q])||'freedom',u=new URL('models/hall/'+k+'.glb'+(k==='apollo'?'?v=golden-dragon-2':''),new URL({{ site.Home.RelPermalink | jsonify | safeJS }},location.href)).href;window.__hallEarlyFetch=window.__hallEarlyFetch||{};window.__hallEarlyFetch[u]=fetch(u,{credentials:'same-origin',priority:'high'});}catch(_){}})();</script>
 </head>
 <body>
-<main id="world" data-base="{{ site.Home.RelPermalink }}" data-mode="start">
+<main id="world" data-base="{{ site.Home.RelPermalink }}" data-sw="{{ $sw.RelPermalink }}" data-cdn-sha="{{ site.Params.hallCdnSha }}" data-mode="start">
   <canvas id="viewport" aria-label="第一人称展馆，WASD 移动，拖动转向，E 观察，M 导览" tabindex="0"></canvas>
   <div class="shade"></div>
   <div id="cut" aria-hidden="true"></div>
@@ -229,10 +243,7 @@
   <output id="rate" hidden></output>
   <noscript>三维展馆需要开启 JavaScript。<a href="{{ "archives/" | relURL }}">直接查看全部文章</a></noscript>
 </main>
-{{- range $posts }}
-<template id="story-{{ .File.ContentBaseName }}">{{ .Content }}</template>
-{{- end }}
-<script id="world-data" type="application/json">{{ dict "rooms" $hall.rooms "posts" $archive | jsonify | safeJS }}</script>
+<script id="world-data" type="application/json">{{ dict "rooms" $hall.rooms "posts" $archive "modelBytes" $modelBytes | jsonify | safeJS }}</script>
 <script type="module" src="{{ $script.RelPermalink }}"></script>
 </body>
 </html>

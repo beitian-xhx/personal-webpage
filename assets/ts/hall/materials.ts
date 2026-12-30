@@ -98,6 +98,8 @@ export interface ArchitecturalMaterials {
         speed?: number
     }) => any
     applyFloorPBR: (material: any, repeatX?: number, repeatY?: number) => void
+    loadDeferredTextures: () => void
+    initGalleryTextures: () => void
     tick: (elapsed: number) => void
     dispose: () => void
 }
@@ -257,10 +259,12 @@ export function createArchitecturalMaterials(
     const phDark = makeSolidCanvas('rgb(16,22,32)')
 
     const imageLoader = typeof T.ImageLoader === 'function' ? new T.ImageLoader() : null
+    const deferredTexJobs: Array<() => void> = []
+    let deferredLoaded = false
 
     function createPermanentWebPTexture(
         relPath: string,
-        opts: { srgb: boolean; repeat?: [number, number]; clamp?: boolean; placeholder: HTMLCanvasElement }
+        opts: { srgb: boolean; repeat?: [number, number]; clamp?: boolean; placeholder: HTMLCanvasElement; deferred?: boolean }
     ) {
         const tex = new T.Texture(opts.placeholder)
         tex.colorSpace = opts.srgb ? T.SRGBColorSpace : T.NoColorSpace
@@ -281,50 +285,117 @@ export function createArchitecturalMaterials(
         trackTex(tex)
 
         if (imageLoader && typeof Image !== 'undefined') {
-            const url = resolveAssetUrl(base, relPath)
-            imageLoader.load(
-                url,
-                (img: HTMLImageElement) => {
-                    if (disposed) return
-                    tex.image = img
-                    tex.needsUpdate = true
-                },
-                undefined,
-                () => {
-                    // Keep placeholder cleanly
-                }
-            )
+            const trigger = () => {
+                if (disposed) return
+                const url = resolveAssetUrl(base, relPath)
+                imageLoader.load(
+                    url,
+                    (img: HTMLImageElement) => {
+                        if (disposed) return
+                        tex.image = img
+                        tex.needsUpdate = true
+                    },
+                    undefined,
+                    () => {
+                        // Keep placeholder cleanly
+                    }
+                )
+            }
+            if (opts.deferred) deferredTexJobs.push(trigger)
+            else trigger()
         }
         return tex
     }
 
+    function loadDeferredTextures() {
+        if (deferredLoaded || disposed) return
+        deferredLoaded = true
+        const jobs = deferredTexJobs.splice(0)
+        for (const fn of jobs) fn()
+    }
+
     // -------------------------------------------------------------------------
     // 1. PERMANENT ASYNC POLY HAVEN CC0 1.0 PHOTOGRAPHIC WEBP PBR TEXTURE SETS
+    // First-paint core sets (granite, metal, hangar decal) load immediately;
+    // off-screen/secondary sets (concrete 272KB, walnut 124KB, ship-blueprint 18KB) defer until hero settles!
     // -------------------------------------------------------------------------
     const floorAlbedo = createPermanentWebPTexture('textures/hall/granite-albedo.webp', { srgb: true, repeat: [20, 14], placeholder: phAlbedo })
     const floorNormal = createPermanentWebPTexture('textures/hall/granite-normal.webp', { srgb: false, repeat: [20, 14], placeholder: phNormal })
     const floorRoughness = createPermanentWebPTexture('textures/hall/granite-rough.webp', { srgb: false, repeat: [20, 14], placeholder: phRough })
 
-    const wallAlbedo = createPermanentWebPTexture('textures/hall/concrete-albedo.webp', { srgb: true, repeat: [2, 2], placeholder: phAlbedo })
-    const wallNormal = createPermanentWebPTexture('textures/hall/concrete-normal.webp', { srgb: false, repeat: [2, 2], placeholder: phNormal })
-    const wallRoughness = createPermanentWebPTexture('textures/hall/concrete-rough.webp', { srgb: false, repeat: [2, 2], placeholder: phRough })
+    const wallAlbedo = createPermanentWebPTexture('textures/hall/concrete-albedo.webp', { srgb: true, repeat: [2, 2], placeholder: phAlbedo, deferred: true })
+    const wallNormal = createPermanentWebPTexture('textures/hall/concrete-normal.webp', { srgb: false, repeat: [2, 2], placeholder: phNormal, deferred: true })
+    const wallRoughness = createPermanentWebPTexture('textures/hall/concrete-rough.webp', { srgb: false, repeat: [2, 2], placeholder: phRough, deferred: true })
 
-    const woodAlbedo = createPermanentWebPTexture('textures/hall/walnut-albedo.webp', { srgb: true, repeat: [2, 2], placeholder: phAlbedo })
-    const woodNormal = createPermanentWebPTexture('textures/hall/walnut-normal.webp', { srgb: false, repeat: [2, 2], placeholder: phNormal })
-    const woodRoughness = createPermanentWebPTexture('textures/hall/walnut-rough.webp', { srgb: false, repeat: [2, 2], placeholder: phRough })
+    const woodAlbedo = createPermanentWebPTexture('textures/hall/walnut-albedo.webp', { srgb: true, repeat: [2, 2], placeholder: phAlbedo, deferred: true })
+    const woodNormal = createPermanentWebPTexture('textures/hall/walnut-normal.webp', { srgb: false, repeat: [2, 2], placeholder: phNormal, deferred: true })
+    const woodRoughness = createPermanentWebPTexture('textures/hall/walnut-rough.webp', { srgb: false, repeat: [2, 2], placeholder: phRough, deferred: true })
 
     const metalAlbedo = createPermanentWebPTexture('textures/hall/metal-albedo.webp', { srgb: true, repeat: [2, 2], placeholder: phAlbedo })
     const metalNormal = createPermanentWebPTexture('textures/hall/metal-normal.webp', { srgb: false, repeat: [2, 2], placeholder: phNormal })
     const metalRoughness = createPermanentWebPTexture('textures/hall/metal-rough.webp', { srgb: false, repeat: [2, 2], placeholder: phRough })
 
     const hangarStencil = createPermanentWebPTexture('textures/hall/hangar-decal.webp', { srgb: true, clamp: true, placeholder: phClear })
-    const starshipBlueprintTex = createPermanentWebPTexture('textures/hall/ship-blueprint.webp', { srgb: true, clamp: true, placeholder: phDark })
+    const starshipBlueprintTex = createPermanentWebPTexture('textures/hall/ship-blueprint.webp', { srgb: true, clamp: true, placeholder: phDark, deferred: true })
 
-    // Procedural Venetian Plaster & Micro-Linen maps for Hall 12 Museum Walls
-    const plasterMaps = buildVenetianPlasterMaps(T, 256)
-    trackTex(plasterMaps.albedo)
-    trackTex(plasterMaps.normal)
-    trackTex(plasterMaps.rough)
+    // Lazy Venetian Plaster & Parquet textures for sealed Hall 12 (0ms CPU cost at startup; generated on approach).
+    const makeLazyRepeatTex = (placeholder: HTMLCanvasElement, srgb: boolean, rx: number, ry: number) => {
+        const t = new T.Texture(placeholder)
+        t.colorSpace = srgb ? T.SRGBColorSpace : T.NoColorSpace
+        t.wrapS = T.RepeatWrapping
+        t.wrapT = T.RepeatWrapping
+        t.repeat.set(rx, ry)
+        t.anisotropy = Math.min(8, anisotropy)
+        t.generateMipmaps = true
+        t.minFilter = T.LinearMipmapLinearFilter
+        t.magFilter = T.LinearFilter
+        t.needsUpdate = true
+        return trackTex(t)
+    }
+    const plasterMaps = {
+        albedo: makeLazyRepeatTex(phAlbedo, true, 3, 2),
+        normal: makeLazyRepeatTex(phNormal, false, 3, 2),
+        rough: makeLazyRepeatTex(phRough, false, 3, 2)
+    }
+    const galleryParquetAlbedo = makeLazyRepeatTex(makeSolidCanvas('#6c4d34'), true, 5, 6)
+    galleryParquetAlbedo.anisotropy = anisotropy
+    let galleryTexReady = false
+    function initGalleryTextures() {
+        if (galleryTexReady || disposed) return
+        galleryTexReady = true
+        const built = buildVenetianPlasterMaps(T, 256)
+        plasterMaps.albedo.image = built.albedo.image
+        plasterMaps.albedo.needsUpdate = true
+        plasterMaps.normal.image = built.normal.image
+        plasterMaps.normal.needsUpdate = true
+        plasterMaps.rough.image = built.rough.image
+        plasterMaps.rough.needsUpdate = true
+        built.albedo.dispose(); built.normal.dispose(); built.rough.dispose()
+
+        galleryParquetAlbedo.image = tinyCanvas(512, 512, (c, w, h) => {
+            c.fillStyle = '#6c4d34'
+            c.fillRect(0, 0, w, h)
+            const plankH = 32
+            for (let row = 0; row < 16; row++) {
+                const y = row * plankH
+                const tone = ['#735237', '#61442e', '#6b4c33', '#78573b'][row % 4]
+                c.fillStyle = tone
+                c.fillRect(0, y, w, plankH)
+                for (let s = 0; s < 10; s++) {
+                    c.fillStyle = s % 2 === 0 ? 'rgba(196,150,104,0.11)' : 'rgba(28,16,9,0.16)'
+                    c.fillRect((row * 97 + s * 61) % 440, y + 2 + (s * 3) % (plankH - 5), 110 + (s * 23) % 90, 1.5)
+                }
+                c.fillStyle = 'rgba(16,10,6,0.52)'
+                c.fillRect(0, y, w, 2)
+                c.fillStyle = 'rgba(218,176,130,0.12)'
+                c.fillRect(0, y + 2, w, 1)
+                const joint = (row * 163 + 47) % w
+                c.fillStyle = 'rgba(16,10,6,0.56)'
+                c.fillRect(joint, y, 2, plankH)
+            }
+        })
+        galleryParquetAlbedo.needsUpdate = true
+    }
 
     // -------------------------------------------------------------------------
     // 2. MICRO-CANVASES FOR SOFT GROUNDED AO, SOFTBOX, MOTE & RUG
@@ -398,37 +469,6 @@ export function createArchitecturalMaterials(
     archiveCarpetTex.wrapT = T.RepeatWrapping
     archiveCarpetTex.repeat.set(8, 5)
     archiveCarpetTex.anisotropy = anisotropy
-
-    // High-resolution parquet overlay (albedo grain variation & crisp dark plank seams) paired with real walnut normal+roughness!
-    const galleryParquetAlbedo = trackTex(new T.CanvasTexture(tinyCanvas(512, 512, (c, w, h) => {
-        c.fillStyle = '#6c4d34'
-        c.fillRect(0, 0, w, h)
-        const plankH = 32
-        for (let row = 0; row < 16; row++) {
-            const y = row * plankH
-            const tone = ['#735237', '#61442e', '#6b4c33', '#78573b'][row % 4]
-            c.fillStyle = tone
-            c.fillRect(0, y, w, plankH)
-            // Subtle warm satin wood fiber streaks
-            for (let s = 0; s < 10; s++) {
-                c.fillStyle = s % 2 === 0 ? 'rgba(196,150,104,0.11)' : 'rgba(28,16,9,0.16)'
-                c.fillRect((row * 97 + s * 61) % 440, y + 2 + (s * 3) % (plankH - 5), 110 + (s * 23) % 90, 1.5)
-            }
-            // Crisp beveled plank micro-seam shadow
-            c.fillStyle = 'rgba(16,10,6,0.52)'
-            c.fillRect(0, y, w, 2)
-            c.fillStyle = 'rgba(218,176,130,0.12)'
-            c.fillRect(0, y + 2, w, 1)
-            const joint = (row * 163 + 47) % w
-            c.fillStyle = 'rgba(16,10,6,0.56)'
-            c.fillRect(joint, y, 2, plankH)
-        }
-    })))
-    galleryParquetAlbedo.colorSpace = T.SRGBColorSpace
-    galleryParquetAlbedo.wrapS = T.RepeatWrapping
-    galleryParquetAlbedo.wrapT = T.RepeatWrapping
-    galleryParquetAlbedo.repeat.set(5, 6)
-    galleryParquetAlbedo.anisotropy = anisotropy
 
     // -------------------------------------------------------------------------
     // 3. LUXURY ARCHVIZ MESHPHYSICALMATERIAL PBR SYSTEM (CLEARCOAT + REFLECTIVITY)
@@ -519,14 +559,8 @@ export function createArchitecturalMaterials(
         physical: false
     })
 
-    const structuralBeam = makePBR([metalAlbedo, metalNormal, metalRoughness], {
-        color: '#252f3d',
-        roughness: 0.26,
-        metalness: 0.85,
-        normalScale: 0.9,
-        envMapIntensity: 1.24,
-        physical: false
-    })
+    // Share identical material reference with wallDarkTrim to halve structural beam/frame InstancedMesh draw calls.
+    const structuralBeam = wallDarkTrim
 
     // Precision machined satin platinum aluminum bevel trims (#cdd7e4, liquid HDR rim highlights!)
     const brushedSteel = makePBR([metalAlbedo, metalNormal, metalRoughness], {
@@ -1036,6 +1070,8 @@ export function createArchitecturalMaterials(
         createVolumetricShaftMaterial,
         createCausticsMaterial,
         applyFloorPBR,
+        loadDeferredTextures,
+        initGalleryTextures,
         tick,
         dispose
     }

@@ -38,6 +38,8 @@ jobs:
           node-version: "24"
 
       - name: Build
+        env:
+          HUGO_PARAMS_HALLCDNSHA: ${{ github.sha }}
         run: hugo --minify
 
       - name: Verify orbital hall build

@@ -8,20 +8,55 @@ import { robotics, knowledge } from './lab'
 import type { Room } from './architecture'
 
 export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room[],
-                               base:URL, needShadow:()=>void, notify:(s:string)=>void) {
+                               base:URL, needShadow:()=>void, notify:(s:string)=>void,
+                               needSpotShadow?:()=>void) {
     // Defer off-screen wing procedural builds (ARMS robot arm & Mimir knowledge graph) until after first paint
     // or when the visitor approaches/enters those wings, eliminating startup geometry + shader compilation spikes.
     let arm:ReturnType<typeof robotics>|null=null
+    let armRoot:any=null
+    let armNeedsShadow=false
     let graph:ReturnType<typeof knowledge>|null=null
+    let graphRoot:any=null
+    let graphNeedsShadow=false
+    let armVisible=false
+    let graphVisible=false
+    let whaleVisible=false
+    let starshipVisible=false
     const ensureArm=()=>{
-        if(!arm){arm=robotics(T,scene,kit);needShadow()}
+        if(!arm){
+            const prevLen=scene.children.length
+            arm=robotics(T,scene,kit)
+            armRoot=(arm as any)?.root
+                ?? scene.children.slice(prevLen).find((c:any)=>c?.userData?.exhibitId==='arms')
+                ?? scene.children.find((c:any)=>c?.userData?.exhibitId==='arms')
+                ?? null
+            if(armVisible){
+                needShadow()
+            }else{
+                if(armRoot)armRoot.visible=false
+                armNeedsShadow=true
+            }
+        }
         return arm
     }
     const ensureGraph=()=>{
-        if(!graph){graph=knowledge(T,scene,kit);needShadow()}
+        if(!graph){
+            const prevLen=scene.children.length
+            graph=knowledge(T,scene,kit)
+            graphRoot=(graph as any)?.root
+                ?? scene.children.slice(prevLen).find((c:any)=>c?.userData?.exhibitId==='mimir')
+                ?? scene.children.find((c:any)=>c?.userData?.exhibitId==='mimir')
+                ?? null
+            if(graphVisible){
+                needShadow()
+            }else{
+                if(graphRoot)graphRoot.visible=false
+                graphNeedsShadow=true
+            }
+        }
         return graph
     }
-    const wing=(projectWing as any)(T,scene,kit,rooms,loader,base,needShadow)
+    const wing=projectWing(T,scene,kit,rooms,loader,base,needShadow,needSpotShadow)
     const loaded=new Map<string,any>()
     const pending=new Map<string,Promise<any>>()
     const failed=new Set<string>()
@@ -225,9 +260,10 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
         model.traverse((m:any)=>{
             if(!m.isMesh)return
             m.userData.exhibitId=id
-            m.castShadow=true;m.receiveShadow=true
             const isArray=Array.isArray(m.material)
             const mats=isArray?m.material:[m.material]
+            const isTranslucent=mats.length>0 && mats.every((mat:any)=>mat && mat.transparent && mat.opacity<.5)
+            m.castShadow=!isTranslucent;m.receiveShadow=true
             const updated=mats.map((mat:any)=>{
                 if(!mat)return mat
                 const name=mat.name||''
@@ -288,7 +324,7 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
         if(key==='burst')root.visible=false
         return root
     }
-    function ensure(name:string, opts?:{priority?:'high'|'low'; onProgress?:(loaded:number,total:number)=>void}) {
+    function ensure(name:string, opts?:{priority?:'high'|'low'; expectedBytes?:number; onProgress?:(loaded:number,total:number)=>void}) {
         if(loaded.has(name))return Promise.resolve(loaded.get(name))
         if(pending.has(name))return pending.get(name)!
         failed.delete(name)
@@ -353,9 +389,12 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
     const disabled=matchMedia('(prefers-reduced-motion: reduce)').matches
     function tick(dt:number,camera:any,opening:boolean) {
         const cx=camera.position.x, cz=camera.position.z, cy=camera.position.y
-        const inSealedPhoto=!opening && cx<-29.3 && cx>-41.8 && cz>2.3 && cz<16.7 && cy<4.95
+        const inSealedPhoto=!opening && cx<-29.4 && cx>-41.8 && cz>2.4 && cz<16.6 && cy<4.95
         const inSEDeep=!opening && cx>16.4 && cz>16.5
         const inSWDeep=!opening && cx<-16.4 && cz>2.5
+
+        armVisible=!opening && !inSealedPhoto && !inSWDeep && (cx>4 && cz<18)
+        graphVisible=!opening && !inSealedPhoto && !(cx>16.4 && cz>16.5) && (cz>2)
 
         if(!opening){
             if(!arm && cx>8 && cz<6)ensureArm()
@@ -370,19 +409,36 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
         if(burstRoot)burstRoot.visible=freedomVisible && !!controls.freedom
 
         const shipRoot=loaded.get('ship')
-        if(shipRoot)shipRoot.visible=!opening && !inSealedPhoto && !inSEDeep && (cx<16.2 && cz<16.5)
+        starshipVisible=!opening && !inSealedPhoto && !inSEDeep && (cx<16.2 && cz<16.5)
+        if(shipRoot)shipRoot.visible=starshipVisible
 
         const apolloRoot=loaded.get('apollo')
         if(apolloRoot)apolloRoot.visible=!inSealedPhoto && !inSWDeep && !(cx>27.2 && cz>17.2)
 
         const whaleRoot=loaded.get('whale')
-        if(whaleRoot)whaleRoot.visible=!opening && !inSealedPhoto && !inSWDeep && !(cx>16.4 && cz<1.5)
+        whaleVisible=!opening && !inSealedPhoto && !inSWDeep && !(cx>16.4 && cz<1.5)
+        if(whaleRoot)whaleRoot.visible=whaleVisible
+
+        if(armRoot){
+            armRoot.visible=armVisible
+            if(armVisible && armNeedsShadow){
+                armNeedsShadow=false
+                needShadow()
+            }
+        }
+        if(graphRoot){
+            graphRoot.visible=graphVisible
+            if(graphVisible && graphNeedsShadow){
+                graphNeedsShadow=false
+                needShadow()
+            }
+        }
 
         if(apolloRoot?.visible)studio?.tick(camera,opening)
         wing.tick(dt,camera,opening)
         time+=dt
-        if(controls.arms && arm)arm.tick(dt)
-        if(graph && (!disabled||controls.mimir))graph.tick(dt)
+        if(controls.arms && arm && armVisible)arm.tick(dt)
+        if(graph && graphVisible && (!disabled||controls.mimir))graph.tick(dt)
         if(controls.whale && whaleRoot?.visible)whaleRoot.rotation.y+=dt*.52
         const targetPower=controls.starship?1:0
         if(drivePower!==targetPower || controls.starship){
@@ -425,5 +481,12 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
         if(id==='arms')ensureArm()
         else if(id==='mimir')ensureGraph()
     }
-    return {tick,activate,label,loaded,failed,ensure,pending,picture:wing.picture,ensureProp:wing.ensureProp,preloadNextProp:wing.preloadNextProp,ensureProcedural,isBurst:()=>!!controls.freedom}
+    function hasActiveMirrorAnim():boolean{
+        const starshipAnim=(!!controls.starship || drivePower>.001) && starshipVisible
+        const armsAnim=!!controls.arms && armVisible
+        const whaleAnim=!!controls.whale && whaleVisible
+        const mimirAnim=graphVisible && !!graph && (!disabled || !!controls.mimir)
+        return starshipAnim || armsAnim || whaleAnim || mimirAnim || !!wing.hasActiveAnim?.()
+    }
+    return {tick,activate,label,loaded,failed,ensure,pending,picture:wing.picture,ensureProp:wing.ensureProp,preloadNextProp:wing.preloadNextProp,ensureProcedural,isBurst:()=>!!controls.freedom,hasActiveMirrorAnim}
 }

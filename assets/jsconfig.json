@@ -3,6 +3,8 @@
   "paths": {
    "*": [
     "*",
+    "..\\static\\vendor\\three\\*",
+    "..\\static\\vendor\\utils\\*",
     "..\\themes\\stack\\assets\\*"
    ]
   }

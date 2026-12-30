@@ -262,9 +262,24 @@ const heroRadius: Record<string, number> = {
     homepage: 3.15
 }
 
+const staticObstacles: Rect[] = [...cargo, ...service, ...jambs]
+type MiniCache = {
+    bg: HTMLCanvasElement
+    w: number; h: number; currentId: string; seenKey: string
+    lastX: number; lastZ: number; lastYaw: number; lastPathKey: string
+}
+const miniCacheMap = new WeakMap<HTMLCanvasElement, MiniCache>()
+const syncedSizeMap = new WeakMap<HTMLCanvasElement, number>()
+
 function syncCanvasResolution(canvas: HTMLCanvasElement, wide: boolean) {
     if (typeof window === 'undefined') return
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
+    // Avoid forced getBoundingClientRect() reflow every 60ms on the fixed-size HUD mini radar!
+    if (!wide) {
+        const lastDpr = syncedSizeMap.get(canvas)
+        if (lastDpr === dpr && canvas.width > 0 && canvas.height > 0) return
+        syncedSizeMap.set(canvas, dpr)
+    }
     const rect = canvas.getBoundingClientRect?.()
     const aspect = wide ? 728 / 920 : 256 / 336
     const cssW = rect && rect.width > 24 ? rect.width : (wide ? 540 : 168)
@@ -592,15 +607,16 @@ export function drawMap(
     yaw: number,
     markers: MapMarker[],
     wide = false,
-    path: Point[] = []
+    path: Point[] = [],
+    seenSet?: Set<string>
 ) {
     syncCanvasResolution(canvas, wide)
     const ctx = canvas.getContext('2d')!
     const { w, h, unit, X, Y } = projection(canvas, wide)
     const currentId = locationOf(p)
-    const visited = readVisitedIds()
-    const trackedId = resolveTrackedId(path)
-    const rect = ([x, z, a, b]: Rect) => ctx.fillRect(X(x - a / 2), Y(z - b / 2), a * unit, b * unit)
+    const visited = seenSet ?? readVisitedIds()
+    const trackedId = wide ? resolveTrackedId(path) : ''
+    const rect = (c2d: CanvasRenderingContext2D, [x, z, a, b]: Rect) => c2d.fillRect(X(x - a / 2), Y(z - b / 2), a * unit, b * unit)
 
     if (wide) {
         lastWide = { canvas, p: { x: p.x, z: p.z }, yaw, markers, path }
@@ -608,83 +624,101 @@ export function drawMap(
         syncListState(currentId, visited, hoveredMapId)
     }
 
-    ctx.clearRect(0, 0, w, h)
-
     if (!wide) {
-        // Sleek game-grade tactical radar (bottom-left HUD).
-        const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.48, unit * 4, w * 0.5, h * 0.5, Math.max(w, h) * 0.72)
-        bgGrad.addColorStop(0, 'rgba(13, 27, 42, 0.88)')
-        bgGrad.addColorStop(1, 'rgba(5, 13, 22, 0.92)')
-        ctx.fillStyle = bgGrad
-        ctx.beginPath()
-        ctx.roundRect(0, 0, w, h, unit * 2.1)
-        ctx.fill()
-
-        ctx.strokeStyle = 'rgba(136, 182, 216, 0.08)'
-        ctx.lineWidth = Math.max(1, unit * 0.22)
-        for (let x = -40; x <= 36; x += 8) {
-            ctx.beginPath(); ctx.moveTo(X(x), 0); ctx.lineTo(X(x), h); ctx.stroke()
-        }
-        for (let z = -24; z <= 32; z += 8) {
-            ctx.beginPath(); ctx.moveTo(0, Y(z)); ctx.lineTo(w, Y(z)); ctx.stroke()
-        }
-
-        ctx.fillStyle = '#1b2e40'
-        for (const [roomId, box] of Object.entries(rooms)) {
-            const activeRoom = roomId === currentId
-            ctx.fillStyle = activeRoom ? '#253e55' : '#192a3b'
-            rect(box)
-        }
-        ctx.fillStyle = '#0f1c29'
-        for (const box of [...cargo, ...service, ...jambs]) rect(box)
-
-        ctx.fillStyle = '#8fb3cd'
-        for (const [wx, wz, wa, wb] of walls) {
-            const pw = Math.max(1.2, wa * unit)
-            const ph = Math.max(1.2, wb * unit)
-            ctx.fillRect(X(wx) - pw / 2, Y(wz) - ph / 2, pw, ph)
-        }
-
-        // Lift & library tactical beacons
-        ctx.fillStyle = '#ffb844'
-        ctx.beginPath()
-        ctx.roundRect(X(lift.x - 1.3), Y(lift.z - 1.3), 2.6 * unit, 2.6 * unit, unit * 0.45)
-        ctx.fill()
-        ctx.fillStyle = '#8ee6ff'
-        ctx.beginPath()
-        ctx.roundRect(X(library.x - 2.6), Y(library.z - 0.55), 5.2 * unit, 1.1 * unit, unit * 0.35)
-        ctx.fill()
-
-        // Minimal glowing station dots (zero illegible micro-text)
-        for (const m of markers) {
-            const s = stations[m.id]
-            const sx = X(s.x), sy = Y(s.z)
-            const isActive = m.id === currentId
-            const isSeen = visited.has(m.id)
-
-            const glowR = unit * (m.id === 'freedom' ? 4.4 : 2.7)
-            const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, glowR)
-            glow.addColorStop(0, m.accent + (isActive ? '70' : isSeen ? '48' : '2c'))
-            glow.addColorStop(1, m.accent + '00')
-            ctx.fillStyle = glow
-            ctx.beginPath()
-            ctx.arc(sx, sy, glowR, 0, Math.PI * 2)
-            ctx.fill()
-
-            const dotR = Math.max(2.7, unit * (m.id === 'freedom' ? 1.85 : 1.15))
-            ctx.beginPath()
-            ctx.arc(sx, sy, dotR, 0, Math.PI * 2)
-            ctx.fillStyle = isActive ? '#ffffff' : isSeen ? m.accent : m.accent + '99'
-            ctx.fill()
-
-            if (isActive || m.id === 'freedom') {
-                ctx.beginPath()
-                ctx.arc(sx, sy, dotR + unit * (m.id === 'freedom' ? 1.65 : 0.85), 0, Math.PI * 2)
-                ctx.strokeStyle = m.accent + (isActive ? 'cc' : '66')
-                ctx.lineWidth = Math.max(1, unit * 0.32)
-                ctx.stroke()
+        const seenKey = String(visited.size)
+        const pathKey = path.length > 1 ? `${path.length}:${path[path.length - 1].x.toFixed(1)},${path[path.length - 1].z.toFixed(1)}` : ''
+        let cache = miniCacheMap.get(canvas)
+        const needBg = !cache || cache.w !== w || cache.h !== h || cache.currentId !== currentId || cache.seenKey !== seenKey
+        // Skip redundant 16Hz mini-radar redraws completely when visitor is standing still and no pulsing route is active!
+        if (!needBg && cache && !pathKey) {
+            if (Math.abs(p.x - cache.lastX) < 0.015 && Math.abs(p.z - cache.lastZ) < 0.015 && Math.abs(yaw - cache.lastYaw) < 0.005 && cache.lastPathKey === '') {
+                return
             }
         }
+        if (!cache) {
+            cache = { bg: document.createElement('canvas'), w: 0, h: 0, currentId: '', seenKey: '', lastX: 1e9, lastZ: 1e9, lastYaw: 1e9, lastPathKey: '' }
+            miniCacheMap.set(canvas, cache)
+        }
+        if (needBg) {
+            cache.bg.width = w
+            cache.bg.height = h
+            cache.w = w; cache.h = h; cache.currentId = currentId; cache.seenKey = seenKey
+            const bgCtx = cache.bg.getContext('2d')!
+            bgCtx.clearRect(0, 0, w, h)
+            const bgGrad = bgCtx.createRadialGradient(w * 0.5, h * 0.48, unit * 4, w * 0.5, h * 0.5, Math.max(w, h) * 0.72)
+            bgGrad.addColorStop(0, 'rgba(13, 27, 42, 0.88)')
+            bgGrad.addColorStop(1, 'rgba(5, 13, 22, 0.92)')
+            bgCtx.fillStyle = bgGrad
+            bgCtx.beginPath()
+            bgCtx.roundRect(0, 0, w, h, unit * 2.1)
+            bgCtx.fill()
+
+            bgCtx.strokeStyle = 'rgba(136, 182, 216, 0.08)'
+            bgCtx.lineWidth = Math.max(1, unit * 0.22)
+            for (let x = -40; x <= 36; x += 8) {
+                bgCtx.beginPath(); bgCtx.moveTo(X(x), 0); bgCtx.lineTo(X(x), h); bgCtx.stroke()
+            }
+            for (let z = -24; z <= 32; z += 8) {
+                bgCtx.beginPath(); bgCtx.moveTo(0, Y(z)); bgCtx.lineTo(w, Y(z)); bgCtx.stroke()
+            }
+
+            for (const [roomId, box] of Object.entries(rooms)) {
+                bgCtx.fillStyle = roomId === currentId ? '#253e55' : '#192a3b'
+                rect(bgCtx, box)
+            }
+            bgCtx.fillStyle = '#0f1c29'
+            for (const box of staticObstacles) rect(bgCtx, box)
+
+            bgCtx.fillStyle = '#8fb3cd'
+            for (const [wx, wz, wa, wb] of walls) {
+                const pw = Math.max(1.2, wa * unit)
+                const ph = Math.max(1.2, wb * unit)
+                bgCtx.fillRect(X(wx) - pw / 2, Y(wz) - ph / 2, pw, ph)
+            }
+
+            bgCtx.fillStyle = '#ffb844'
+            bgCtx.beginPath()
+            bgCtx.roundRect(X(lift.x - 1.3), Y(lift.z - 1.3), 2.6 * unit, 2.6 * unit, unit * 0.45)
+            bgCtx.fill()
+            bgCtx.fillStyle = '#8ee6ff'
+            bgCtx.beginPath()
+            bgCtx.roundRect(X(library.x - 2.6), Y(library.z - 0.55), 5.2 * unit, 1.1 * unit, unit * 0.35)
+            bgCtx.fill()
+
+            for (const m of markers) {
+                const s = stations[m.id]
+                const sx = X(s.x), sy = Y(s.z)
+                const isActive = m.id === currentId
+                const isSeen = visited.has(m.id)
+
+                const glowR = unit * (m.id === 'freedom' ? 4.4 : 2.7)
+                const glow = bgCtx.createRadialGradient(sx, sy, 0, sx, sy, glowR)
+                glow.addColorStop(0, m.accent + (isActive ? '70' : isSeen ? '48' : '2c'))
+                glow.addColorStop(1, m.accent + '00')
+                bgCtx.fillStyle = glow
+                bgCtx.beginPath()
+                bgCtx.arc(sx, sy, glowR, 0, Math.PI * 2)
+                bgCtx.fill()
+
+                const dotR = Math.max(2.7, unit * (m.id === 'freedom' ? 1.85 : 1.15))
+                bgCtx.beginPath()
+                bgCtx.arc(sx, sy, dotR, 0, Math.PI * 2)
+                bgCtx.fillStyle = isActive ? '#ffffff' : isSeen ? m.accent : m.accent + '99'
+                bgCtx.fill()
+
+                if (isActive || m.id === 'freedom') {
+                    bgCtx.beginPath()
+                    bgCtx.arc(sx, sy, dotR + unit * (m.id === 'freedom' ? 1.65 : 0.85), 0, Math.PI * 2)
+                    bgCtx.strokeStyle = m.accent + (isActive ? 'cc' : '66')
+                    bgCtx.lineWidth = Math.max(1, unit * 0.32)
+                    bgCtx.stroke()
+                }
+            }
+        }
+
+        cache.lastX = p.x; cache.lastZ = p.z; cache.lastYaw = yaw; cache.lastPathKey = pathKey
+        ctx.clearRect(0, 0, w, h)
+        ctx.drawImage(cache.bg, 0, 0)
 
         // Active navigation path & pulsing target beacon
         if (path.length > 1) {
@@ -722,6 +756,8 @@ export function drawMap(
         return
     }
 
+    ctx.clearRect(0, 0, w, h)
+
     // Full interactive floorplan (#map)
     const bgGrad = ctx.createRadialGradient(w * 0.46, h * 0.45, unit * 8, w * 0.5, h * 0.5, Math.max(w, h) * 0.72)
     bgGrad.addColorStop(0, '#0e1c2b')
@@ -746,12 +782,12 @@ export function drawMap(
     for (const [roomId, box] of Object.entries(rooms)) {
         const isActiveRoom = roomId === currentId
         ctx.fillStyle = isActiveRoom ? '#253b4f' : '#1e3143'
-        rect(box)
+        rect(ctx, box)
     }
 
     // Service blocks, cargo, and gate jambs
     ctx.fillStyle = '#11202e'
-    for (const box of [...cargo, ...service, ...jambs]) rect(box)
+    for (const box of staticObstacles) rect(ctx, box)
 
     // Architectural perimeter and partition walls
     ctx.fillStyle = '#9db7cb'

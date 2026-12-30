@@ -101,9 +101,12 @@ const optedOutPosts = []
 for (const post of posts) {
     const room = roomByArticle.get(post.id)
     assert.ok(hasAttrEq(archive, 'data-post', post.id), `${post.id} missing archive reader button`)
-    assert.ok(templateMap.has(post.id), `${post.id} missing inline story template`)
-    const story = templateMap.get(post.id)
-    assert.ok(story.length > 100, `${post.id} empty inline story body`)
+    let story = templateMap.get(post.id)
+    if (story === undefined && post.storyUrl) {
+        story = readFileSync(asset(post.storyUrl.split(/[?#]/)[0]), 'utf8')
+    }
+    assert.ok(typeof story === 'string', `${post.id} missing inline story template or storyUrl fragment`)
+    assert.ok(story.length > 100, `${post.id} empty story body`)
     for (const [imgTag] of story.matchAll(/<img\b[^>]*>/gi)) {
         const image = attrValue(imgTag, 'src')
         if (!image || /^(?:https?:|data:)/i.test(image)) continue

@@ -108,6 +108,8 @@ export function studioCar(T:any, root:any, center:any, base:URL) {
     const colors=['#dfa052','#ff2442','#0098cc','#edf5ff']
     const accentColors=['#4d1c2e','#5e0a1b','#072a47','#2f435a']
     let paint=0,body:any,accentMat:any,stamp=0
+    let readyCount=0,lastReadyCount=-1
+    let lastCamX=1e9,lastCamY=1e9,lastCamZ=1e9,wasOpening=true
     root.updateMatrixWorld(true)
     inverse.makeTranslation(center.x,center.y-.56,center.z).multiply(root.matrixWorld.clone().invert())
     root.traverse((m:any)=>{
@@ -165,7 +167,7 @@ export function studioCar(T:any, root:any, center:any, base:URL) {
             const yaw=i*turns/n,pitch=e*Math.PI/180
             const s=Math.sin(yaw),c=Math.cos(yaw),sb=Math.sin(pitch),cb=Math.cos(pitch)
             const matrix=new T.Matrix3().set(c,0,-s,-s*sb,cb,-c*sb,s*cb,sb,c*cb)
-            const map=loader.load(file(base,'models/hall/apollo/'+key+'.webp'),()=>{entry.ready=true},
+            const map=loader.load(file(base,'models/hall/apollo/'+key+'.webp'),()=>{entry.ready=true;readyCount++},
                 undefined,()=>console.warn('赛车视角载入失败，使用车身材质',key))
             map.colorSpace=T.SRGBColorSpace
             map.generateMipmaps=false;map.minFilter=T.LinearFilter
@@ -177,11 +179,22 @@ export function studioCar(T:any, root:any, center:any, base:URL) {
         return item
     }
     function tick(camera:any, opening=false){
+        if(opening){
+            wasOpening=true
+            return
+        }
+        const px=camera.position.x,py=camera.position.y,pz=camera.position.z
+        const dx=px-lastCamX,dy=py-lastCamY,dz=pz-lastCamZ
+        const d2=dx*dx+dy*dy+dz*dz
+        if(!wasOpening && d2<1e-4 && readyCount===lastReadyCount)return
+        wasOpening=false
+        lastCamX=px;lastCamY=py;lastCamZ=pz
+        lastReadyCount=readyCount
         stamp++
         origin.copy(camera.position).applyMatrix4(inverse)
         const distSq=origin.lengthSq()
         // Avoid pulling 37 Cycles projection plates during the opening screen or from far-away wings (> 22m).
-        if(opening || distSq>484)return
+        if(distSq>484)return
         const angle=(Math.atan2(origin.x,origin.z)/turns+1)%1
         const pitch=Math.atan2(origin.y,Math.hypot(origin.x,origin.z))*360/turns
         weights.set(0,0,0,0)

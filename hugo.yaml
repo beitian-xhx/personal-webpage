@@ -25,6 +25,7 @@ permalinks:
   post: /p/:slug/
   page: /:slug/
 params:
+  hallCdnSha: ""
   experience:
     enabled: true
   mainSections: [post]
@@ -103,3 +104,23 @@ markup:
   highlight: { noClasses: false, lineNos: true }
 outputs:
   home: [HTML, RSS, sitemapflat]
+module:
+  mounts:
+    - source: content
+      target: content
+    - source: static
+      target: static
+    - source: layouts
+      target: layouts
+    - source: data
+      target: data
+    - source: assets
+      target: assets
+    - source: i18n
+      target: i18n
+    - source: archetypes
+      target: archetypes
+    - source: static/vendor/three
+      target: assets/vendor/three
+    - source: static/vendor/utils
+      target: assets/vendor/utils

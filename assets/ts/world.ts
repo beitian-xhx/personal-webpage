@@ -2,7 +2,8 @@ import { renderPost } from './hall/reader'
 import { photography } from './hall/photography'
 import { albumViewer } from './hall/album'
 import { file } from './hall/resources'
-import { prefetchBuffer, isConstrainedNetwork } from './hall/cache'
+import { T, GLTFLoader, MeshoptDecoder } from './hall/three-bundle'
+import { configureAssetDelivery, prefetchBuffer, isConstrainedNetwork } from './hall/cache'
 import { navigatorGrid,deckGuide,distance } from './hall/navigation'
 import { frameExhibit } from './hall/framing'
 import { createRenderer } from './hall/render'
@@ -76,7 +77,9 @@ canvas.addEventListener('webglcontextrestored',()=>{
 })
 
 async function start(){
-    const {rooms,posts}:{rooms:Room[];posts:Post[]}=JSON.parse(el('world-data').textContent!)
+    const worldData=JSON.parse(el('world-data').textContent!)
+    const {rooms,posts}:{rooms:Room[];posts:Post[]}=worldData
+    const modelBytes:Record<string,number>=worldData.modelBytes||{}
     if (!Array.isArray(rooms)||!rooms.every(room=>room.id in stations))throw Error('展厅配置无效')
     const byId:Record<string,Room>=Object.fromEntries(rooms.map(r=>[r.id,r]))
     const modelToRoom:Record<string,string>={}
@@ -84,18 +87,32 @@ async function start(){
         if(r.model)modelToRoom[r.model]=r.id
         if(r.variant)modelToRoom[r.variant]=r.id
     }
-    const initial=new URLSearchParams(location.search).get('exhibit')||''
+    configureAssetDelivery({ cdnSha: world.dataset.cdnSha || '', basePath: base.pathname })
+
+    // Register scoped Service Worker for 0-RTT repeat visits (skipped in offline portable build or ?nosw=1).
+    const searchParams=new URLSearchParams(location.search)
+    if('serviceWorker' in navigator && !window.hallFile && /^https?:$/i.test(location.protocol)){
+        const swPath=world.dataset.sw
+        if(searchParams.get('nosw')==='1'){
+            navigator.serviceWorker.getRegistrations().then(regs=>Promise.all(regs.map(r=>r.unregister()))).catch(()=>{})
+        }else if(swPath){
+            const swUrl=new URL(swPath,location.href)
+            const swScope=new URL('hall/',base).pathname
+            void navigator.serviceWorker.register(swUrl.href,{scope:swScope,updateViaCache:'none'}).catch(()=>{})
+        }
+    }
+
+    const initial=searchParams.get('exhibit')||''
     const initialModel=Object.hasOwn(byId,initial)?byId[initial].model||'':''
-    // Start downloading the hero GLB in parallel with Three.js & GLTFLoader modules immediately!
     const earlyHero=initialModel||'freedom'
-    prefetchBuffer(file(base,'models/hall/'+earlyHero+'.glb'+(earlyHero==='apollo'?'?v=golden-dragon-2':'')),'high')
+    prefetchBuffer(
+        file(base,'models/hall/'+earlyHero+'.glb'+(earlyHero==='apollo'?'?v=golden-dragon-2':'')),
+        'high',
+        modelBytes[earlyHero]
+    )
 
     const nextPaint=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()))
-    setBoot(14,'正在加载三维引擎与主模型…',{done:false,failed:false})
-    const local=(name:string)=>file(base,'vendor/three/'+name)
-    const [T,{GLTFLoader},{MeshoptDecoder}]=await Promise.all([
-        import(local('three.module.js')), import(local('GLTFLoader.js')), import(local('meshopt_decoder.module.js'))
-    ])
+    setBoot(18,'正在初始化三维渲染引擎…',{done:false,failed:false})
     if(!MeshoptDecoder.supported){fatal('模型解码需要 WebAssembly，请换用支持它的浏览器。');return}
     if(!canvas.getContext('webgl2',{antialias:true,powerPreference:'high-performance',alpha:false})){
         fatal('请在浏览器中开启 WebGL 2 和硬件加速，再重新载入。');return
@@ -103,7 +120,7 @@ async function start(){
     setBoot(32,'正在初始化渲染管线…')
     await nextPaint()
     const view=createRenderer(T,canvas)
-    const {scene,camera,needShadow}=view
+    const {scene,camera,needShadow,needSpotShadow}=view
     setBoot(44,'正在构建展馆空间…')
     await nextPaint()
     const archMats=createArchitecturalMaterials(T,view.renderer,base)
@@ -122,7 +139,7 @@ async function start(){
     })
     const env=buildEnvironment({T,scene,renderer:view.renderer,materials:archMats,rooms})
     const baseChildren=new Set<any>(scene.children)
-    const collection=createExhibits(T,scene,kit,new GLTFLoader().setMeshoptDecoder(MeshoptDecoder),rooms,base,needShadow,notify)
+    const collection=createExhibits(T,scene,kit,new GLTFLoader().setMeshoptDecoder(MeshoptDecoder),rooms,base,needShadow,notify,needSpotShadow)
     const burstPose=()=>collection.isBurst()
     const pageAbort=new AbortController()
     const pageSig={signal:pageAbort.signal}
@@ -245,14 +262,30 @@ async function start(){
     },()=>jump('photo'),notify)
     const state=()=>menu.open?'menu':album.open?'album':photos.preview?'proof':mode
 
-    // 3D raycast picking for walk mode (supports userData.exhibitId + registered exhibit roots).
+    // Cache hot DOM references & viewport rect to eliminate per-frame DOM queries and forced reflows.
+    const bobInput=input('bob')
+    const fpsInput=input('fps')
+    const senseInput=input('sense')
+    const locationEl=el('location')
+    const sectorEl=el('sector')
+    const loadingEl=el('loading')
+    const interactSpan=interact.querySelector('span')!
+    const rateEl=el('rate')
+    const miniCanvas=el<HTMLCanvasElement>('mini')
+    const guideEl=el('guide')
+    let canvasRect=canvas.getBoundingClientRect()
+    const refreshCanvasRect=()=>{ canvasRect=canvas.getBoundingClientRect() }
+    window.addEventListener('resize',refreshCanvasRect,{passive:true,signal:pageAbort.signal})
+
+    // 3D raycast picking for walk mode (supports userData.exhibitId + registered exhibit roots, with Box3 broadphase).
     const raycaster=new T.Raycaster()
     const ndc=new T.Vector2()
     const invMatrix=new T.Matrix4()
     const localRay=new T.Ray()
     const hitPoint=new T.Vector3()
     const scratchHits:any[]=[]
-    let pickables:Array<{root:any;id:string}>=[]
+    const pickStack:any[]=[]
+    let pickables:Array<{root:any;id:string;box:any;childCount:number}>=[]
     let pickChildCount=-1,pickLoadedSize=-1,lastHoverCheck=0,hovered=false
     function setHover(next:boolean){
         if(hovered===next)return
@@ -275,7 +308,7 @@ async function start(){
             const id=modelToRoom[key]
             if(id&&root)loadedMap.set(root,id)
         }
-        const found:Array<{root:any;id:string}>=[]
+        const found:Array<{root:any;id:string;box:any;childCount:number}>=[]
         const seenRoots=new Set<any>()
         for(const child of scene.children){
             if(!child||child===kit.car)continue
@@ -291,13 +324,13 @@ async function start(){
             }
             if(id&&!seenRoots.has(child)){
                 seenRoots.add(child)
-                found.push({root:child,id})
+                found.push({root:child,id,box:new T.Box3(),childCount:-1})
             }
         }
         for(const [root,id] of loadedMap){
             if(!seenRoots.has(root)){
                 seenRoots.add(root)
-                found.push({root,id})
+                found.push({root,id,box:new T.Box3(),childCount:-1})
             }
         }
         pickables=found
@@ -327,7 +360,7 @@ async function start(){
     function pickExhibitAt(clientX:number,clientY:number):string{
         if(mode!=='walk'||menu.open||album.open||photos.active||photos.preview||elevator.moving)return ''
         if(document.pointerLockElement===canvas)return ''
-        const rect=canvas.getBoundingClientRect()
+        const rect=canvasRect.width>0?canvasRect:(canvasRect=canvas.getBoundingClientRect())
         if(rect.width<=0||rect.height<=0)return ''
         ndc.set(((clientX-rect.left)/rect.width)*2-1,-((clientY-rect.top)/rect.height)*2+1)
         raycaster.setFromCamera(ndc,camera)
@@ -335,9 +368,21 @@ async function start(){
         let bestId='',bestDist=34
         for(const item of pickables){
             if(!item.root.visible)continue
-            const stack:any[]=[item.root]
-            while(stack.length){
-                const node=stack.pop()
+            // Broadphase world Box3 rejection skips ~90%+ non-intersecting exhibits without traversing child meshes.
+            // Recompute automatically whenever a lazy bay builds or a prop GLB attaches (children.length changes).
+            const cLen=item.root.children?item.root.children.length:0
+            if(item.childCount!==cLen){
+                item.box.setFromObject(item.root)
+                if(!item.box.isEmpty()){
+                    item.box.expandByScalar(.6)
+                    item.childCount=cLen
+                }
+            }
+            if(item.childCount>=0 && !raycaster.ray.intersectsBox(item.box))continue
+            pickStack.length=0
+            pickStack.push(item.root)
+            while(pickStack.length){
+                const node=pickStack.pop()
                 if(!node||!node.visible)continue
                 if(node.isMesh){
                     const d=meshHitDistance(node,bestDist)
@@ -347,7 +392,7 @@ async function start(){
                     }
                 }
                 if(node.children?.length){
-                    for(let i=0;i<node.children.length;i++)stack.push(node.children[i])
+                    for(let i=0;i<node.children.length;i++)pickStack.push(node.children[i])
                 }
             }
         }
@@ -398,7 +443,7 @@ async function start(){
         canvas.focus({preventScroll:true})
     }
     function rotate(dx:number,dy:number){
-        const factor=input('sense').valueAsNumber
+        const factor=senseInput.valueAsNumber
         if(mode==='inspect'){
             orbitYaw-=dx*.006*factor
             orbitPitch=clamp(orbitPitch+dy*.005*factor,-.45,1.37)
@@ -409,14 +454,16 @@ async function start(){
     }
     function pan(dx:number,dy:number) {
         if(mode!=='inspect')return
-        panX=clamp(panX+dx*zoomGoal/canvas.clientWidth,-.55,.55)
-        panY=clamp(panY-dy*zoomGoal/canvas.clientHeight,-.55,.55)
+        const w=canvasRect.width||canvas.clientWidth||1, h=canvasRect.height||canvas.clientHeight||1
+        panX=clamp(panX+dx*zoomGoal/w,-.55,.55)
+        panY=clamp(panY-dy*zoomGoal/h,-.55,.55)
     }
     function resizeOrbit(factor:number,x?:number,y?:number) {
         const next=clamp(zoomGoal*factor,.115,1.4)
         if(x!==undefined&&y!==undefined && next<zoomGoal) {
-            panX=clamp(panX+(x/canvas.clientWidth-.5-centerX)*(next-zoomGoal),-.55,.55)
-            panY=clamp(panY+(.5-y/canvas.clientHeight-centerY)*(next-zoomGoal),-.55,.55)
+            const w=canvasRect.width||canvas.clientWidth||1, h=canvasRect.height||canvas.clientHeight||1
+            panX=clamp(panX+(x/w-.5-centerX)*(next-zoomGoal),-.55,.55)
+            panY=clamp(panY+(.5-y/h-centerY)*(next-zoomGoal),-.55,.55)
         }else if(next>zoomGoal) {
             const k=Math.max(0,1-next)/Math.max(.001,1-zoomGoal)
             panX*=k;panY*=k
@@ -650,7 +697,7 @@ async function start(){
         el('menuTitle').textContent=page==='mapPage'?'展馆地图':page==='settings'?'暂停游览':page==='reader'?'馆内阅读':archiveCount?'作品档案':'作品档案 · '+posts.length
         for(const id of ['mapPage','settings','archive','reader'])el(id).hidden=id!==page
         if(page==='mapPage'){
-            drawMap(el('map'),player,player.yaw,rooms,true,path)
+            drawMap(el('map'),player,player.yaw,rooms,true,path,seen)
             el('routes').scrollTop=0
         }else if(page==='archive'){
             if(!menu.open&&archiveSearch&&archiveSearch.value)archiveSearch.value=''
@@ -751,11 +798,12 @@ async function start(){
             Object.assign(player,{x,z,yaw:id==='lift'?0:Math.PI,pitch:id==='lift'?.045:.105})
         }else if(s){
             Object.assign(player,{x:s.arrival[0],z:s.arrival[1],yaw:s.yaw,pitch:s.pitch})
+            if(id==='photo')archMats.initGalleryTextures?.()
             kit.warmupZone?.(id)
             collection.ensureProcedural?.(id)
             void collection.ensureProp?.(id,'high')
             const name=byId[id].model
-            if(name)void collection.ensure(name,{priority:'high'})
+            if(name)void collection.ensure(name,{priority:'high',expectedBytes:modelBytes[name]})
         }else Object.assign(player,lobby)
         locationId='';near='';foot=gait=sway=elevation=verticalSpeed=0
         snapFocus=true
@@ -781,7 +829,7 @@ async function start(){
         kit.warmupZone?.(id)
         void collection.ensureProp?.(id,'high')
         const destModel=byId[id]?.model
-        if(destModel)void collection.ensure(destModel,{priority:'high'})
+        if(destModel)void collection.ensure(destModel,{priority:'high',expectedBytes:modelBytes[destModel]})
         track(id)
         updateHUD()
     }
@@ -802,7 +850,7 @@ async function start(){
         const room=byId[id]
         if(!room)return
         if(room.model&&!collection.loaded.has(room.model)){
-            void collection.ensure(room.model)
+            void collection.ensure(room.model,{priority:'high',expectedBytes:modelBytes[room.model]})
             notify('正在载入 '+room.name)
             return
         }
@@ -884,22 +932,26 @@ async function start(){
         if(locationId!==current){
             locationId=current
             const r=byId[current]
-            el('location').textContent=r?r.title:'中央大厅'
-            el('sector').textContent=r?r.number+' / '+r.code:'00 / CENTRAL DECK'
+            locationEl.textContent=r?r.title:'中央大厅'
+            sectorEl.textContent=r?r.number+' / '+r.code:'00 / CENTRAL DECK'
             world.style.setProperty('--accent',r?.accent||'#ffae47')
             kit.warmupZone?.(current)
+            if(current==='photo')archMats.initGalleryTextures?.()
             collection.ensureProcedural?.(current)
             void collection.ensureProp?.(current,'high')
             const model=r?.model
-            if(model&&!collection.failed.has(model))void collection.ensure(model,{priority:'high'})
+            if(model&&!collection.failed.has(model))void collection.ensure(model,{priority:'high',expectedBytes:modelBytes[model]})
         }
         // Anticipatory proximity warm-up so adjacent wings/models are ready before the visitor crosses doorways.
-        if(player.x<-14 && player.z>-2)kit.warmupZone?.('photo')
+        if(player.x<-14 && player.z>-2){
+            archMats.initGalleryTextures?.()
+            kit.warmupZone?.('photo')
+        }
         if(player.x>1.5 && player.z>-2 && !collection.loaded.has('apollo') && !collection.failed.has('apollo')){
-            void collection.ensure('apollo',{priority:'high'})
+            void collection.ensure('apollo',{priority:'high',expectedBytes:modelBytes.apollo})
         }
         const display=elevator.moving?'升降梯 · '+elevator.height.toFixed(1)+' m':elevator.upper?'高架步道 · 12.8 m':byId[current]?.title||'中央大厅'
-        if(el('location').textContent!==display)el('location').textContent=display
+        if(locationEl.textContent!==display)locationEl.textContent=display
         near=id
         interact.hidden=!id
         const active=byId[id]
@@ -907,20 +959,17 @@ async function start(){
         const failed=file&&collection.failed.has(file)
         if(id==='lift'||id==='library'){
             const label=id==='library'?'查阅作品档案 · '+posts.length:elevator.upper?'乘梯回到地面':'乘梯升至 12.8 米'
-            const span=interact.querySelector('span')!
-            if(span.textContent!==label)span.textContent=label
+            if(interactSpan.textContent!==label)interactSpan.textContent=label
         }else if(active) {
             const label=(failed?'重新载入 ':file&&!collection.loaded.has(file)?'载入中 · ':'观察 ')+active.name
-            const span=interact.querySelector('span')!
-            if(span.textContent!==label)span.textContent=label
+            if(interactSpan.textContent!==label)interactSpan.textContent=label
         }
-        const loading=el('loading')
         const local=byId[current]?.model
         const message=local&&collection.failed.has(local)&&!id?'展品载入失败，靠近展台按 E 重试':''
-        if(loading.textContent!==message)loading.textContent=message
-        loading.hidden=!message
+        if(loadingEl.textContent!==message)loadingEl.textContent=message
+        loadingEl.hidden=!message
         updateGuide(id)
-        drawMap(el('mini'),player,player.yaw,rooms,false,path)
+        drawMap(miniCanvas,player,player.yaw,rooms,false,path,seen)
     }
     enter.onclick=()=>{
         if(enter.disabled)return
@@ -931,11 +980,16 @@ async function start(){
     }
 
     const toTarget=new T.Vector3()
+    let hasViewOffset=false, lastCamFov=-1, lastCamAspect=-1
     function placeCamera(dt:number,t:number) {
         const portrait=camera.aspect<.88
-        camera.clearViewOffset()
-        camera.fov=portrait?78:64
         if(mode==='start'){
+            if(hasViewOffset){camera.clearViewOffset();hasViewOffset=false}
+            const nextFov=portrait?78:64
+            if(camera.fov!==nextFov||camera.aspect!==lastCamAspect){
+                camera.fov=nextFov;lastCamFov=nextFov;lastCamAspect=camera.aspect
+                camera.updateProjectionMatrix()
+            }
             const pan=reduced?0:Math.sin(t*.12)*.5
             if(portrait){
                 camera.position.set(-2+pan,1.33,12.29)
@@ -945,6 +999,12 @@ async function start(){
                 camera.rotation.set(.263,-.36+Math.atan(.235*camera.aspect),0)
             }
         }else if(mode==='walk'){
+            if(hasViewOffset){camera.clearViewOffset();hasViewOffset=false}
+            const nextFov=portrait?78:64
+            if(camera.fov!==nextFov||camera.aspect!==lastCamAspect){
+                camera.fov=nextFov;lastCamFov=nextFov;lastCamAspect=camera.aspect
+                camera.updateProjectionMatrix()
+            }
             const prevX=player.x, prevZ=player.z
             let dist=inputControl.tick(player,dt,elevator.upper,elevator.moving,burstPose())
             if(!elevator.upper&&!elevator.moving&&env.colliders?.length&&hitsBench(player.x,player.z)){
@@ -965,11 +1025,11 @@ async function start(){
                 if(!elevation){verticalSpeed=0;foot=0;sound.hit()}
             }else {foot+=dist;gait+=dist*3.7}
             if(foot>.89) {sound.hit();foot%=.89}
-            sway=T.MathUtils.damp(sway,dist>0&&input('bob').checked?1:0,14,dt)
+            sway=T.MathUtils.damp(sway,dist>0&&bobInput.checked?1:0,14,dt)
             const level=elevator.height+(elevator.upper||elevator.moving?0:deckHeight(player.x,player.z))
             camera.position.set(player.x,eye+level+elevation+Math.sin(gait*2)*.025*sway,player.z)
             camera.rotation.set(player.pitch,player.yaw,Math.sin(gait)*.003*sway)
-            if(!interacted && t*1000-lastGuide>10500) {interacted=true;el('guide').style.opacity='.68'}
+            if(!interacted && t*1000-lastGuide>10500) {interacted=true;guideEl.style.opacity='.68'}
         }else{
             inputControl.tick(player,dt)
             const s=stations[target.id]
@@ -979,13 +1039,13 @@ async function start(){
             camera.position.set(f.x,f.y,f.z)
             toTarget.set(s.x,s.y,s.z)
             camera.lookAt(toTarget)
-            camera.fov=f.fov
+            camera.fov=f.fov;lastCamFov=f.fov;lastCamAspect=camera.aspect
             centerX=f.shiftX;centerY=f.shiftY
-            const w=canvas.clientWidth, hPx=canvas.clientHeight
+            const w=canvasRect.width||canvas.clientWidth||1, hPx=canvasRect.height||canvas.clientHeight||1
             camera.setViewOffset(w,hPx,-w*(centerX+panX/zoom),hPx*(centerY+panY/zoom),w,hPx)
+            hasViewOffset=true
         }
         kit.sightline(mode==='inspect'?target.id:'',camera)
-        camera.updateProjectionMatrix()
     }
     let last=performance.now(), lastHud=0, drawn=false, sampleTime=0, sampleCount=0, mainLoading=false
     let baseFocusIntensity:number|null=null
@@ -1126,18 +1186,22 @@ async function start(){
             const label=collection.label(target)
             if(action.textContent!==label)action.textContent=label
         }
+        const opening=mode==='start'
+        const inSealedPhoto=kit.updateVisibility?kit.updateVisibility(camera,opening):false
+        view.setSkyVisible?.(!inSealedPhoto)
         guide.arrows.visible=mode==='walk'&&!photos.active&&!elevator.moving&&!world.classList.contains('clean')
-        collection.tick(dt,camera,mode==='start')
-        env.tick(t*.001,dt,mode==='start')
+        collection.tick(dt,camera,opening)
+        env.tick(t*.001,dt,opening,camera)
         updateFocusLight(dt)
-        if(input('fps').checked&&elapsed>0&&elapsed<.5) {
+        if(fpsInput.checked&&elapsed>0&&elapsed<.5) {
             sampleTime+=elapsed;sampleCount++
             if(sampleTime>=1) {
-                el('rate').textContent=Math.round(sampleCount/sampleTime)+' FPS · '+canvas.width+' × '+canvas.height
+                rateEl.textContent=Math.round(sampleCount/sampleTime)+' FPS · '+canvas.width+' × '+canvas.height
                 sampleTime=sampleCount=0
             }
         }
-        view.render(elapsed,mode!=='start'&&!collection.pending.size&&elapsed<.4)
+        const mirrorAnimated=collection.hasActiveMirrorAnim?collection.hasActiveMirrorAnim():false
+        view.render(elapsed,!opening&&!collection.pending.size&&elapsed<.4,mirrorAnimated)
         photos.expose()
         if(!drawn && collection.loaded.has('freedom')) {
             drawn=true
@@ -1223,6 +1287,7 @@ async function start(){
         },2400)
         const root=await collection.ensure('freedom',{
             priority:'high',
+            expectedBytes:modelBytes.freedom,
             onProgress(loaded,total){
                 if(!mainLoading)return
                 if(total>0){
@@ -1252,14 +1317,15 @@ async function start(){
     if(bootRetry)bootRetry.onclick=()=>{void loadMain()}
     // Prioritize the deep-linked exhibit if any, otherwise load freedom.glb alone first.
     if(initialModel&&initialModel!=='freedom'){
-        await collection.ensure(initialModel,{priority:'high'})
+        await collection.ensure(initialModel,{priority:'high',expectedBytes:modelBytes[initialModel]})
         await waitFrames(3,120,pageAbort.signal)
     }
     await loadMain()
-    // Warm up visible atrium wall posters immediately after hero model settles.
+    // Warm up visible atrium wall posters and deferred secondary PBR textures right after hero model settles.
     kit.warmupZone?.('freedom')
+    archMats.loadDeferredTextures?.()
     if(!isConstrainedNetwork()){
-        // Stagger lightweight models first (ship 218KB, whale 309KB), then procedural bays & props, then apollo (3.58MB).
+        // Stagger lightweight models first (ship, whale), then procedural bays & props, then apollo.
         await waitFrames(6,420,pageAbort.signal)
         collection.ensureProcedural?.('arms')
         await waitFrames(3,120,pageAbort.signal)
@@ -1268,7 +1334,7 @@ async function start(){
         for(const key of ['ship','whale']){
             if(pageAbort.signal.aborted)break
             if(collection.loaded.has(key)||collection.failed.has(key))continue
-            await collection.ensure(key,{priority:'low'})
+            await collection.ensure(key,{priority:'low',expectedBytes:modelBytes[key]})
             await waitFrames(5,220,pageAbort.signal)
         }
         for(const z of ['mytime','arms','mimir']){
@@ -1282,10 +1348,13 @@ async function start(){
             await waitFrames(5,200,pageAbort.signal)
         }
         if(!pageAbort.signal.aborted && !collection.loaded.has('apollo') && !collection.failed.has('apollo')){
-            await collection.ensure('apollo',{priority:'low'})
+            await collection.ensure('apollo',{priority:'low',expectedBytes:modelBytes.apollo})
             await waitFrames(5,240,pageAbort.signal)
         }
-        if(!pageAbort.signal.aborted)kit.warmupZone?.('photo')
+        if(!pageAbort.signal.aborted){
+            archMats.initGalleryTextures?.()
+            kit.warmupZone?.('photo')
+        }
     }
 }
 

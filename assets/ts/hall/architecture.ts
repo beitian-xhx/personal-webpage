@@ -10,17 +10,83 @@ export type Room = {
 export type Post = { id:string; title:string; summary:string; url:string; date:string }
 
 export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], base:URL, archMats?:any) {
-    // All static panels, gantries, handrails and deck markings share instanced geometry.
-    const sections = new Map<string,{root:any, batches:Map<any,any[]>}>()
+    // All static panels, gantries, handrails and deck markings share instanced geometry routed by 6 spatial zones.
+    const noopRaycast=()=>{}
+    type SectionData={
+        root:any
+        batches:Map<any,any[]>
+        coloredBatches:Map<any,{matrices:any[];colors:any[]}>
+        ringBatches:Map<any,any[]>
+        tickBatches:Map<any,any[]>
+        poolAdd:{matrices:any[];colors:any[]}
+        poolDark:Map<number,{opacity:number;matrices:any[]}>
+    }
+    const sections = new Map<string,SectionData>()
     function section(id:string) {
         if(!sections.has(id)){
             const root=new T.Group()
-            sections.set(id,{root,batches:new Map()})
+            root.name='arch-'+id
+            sections.set(id,{
+                root,
+                batches:new Map(),
+                coloredBatches:new Map(),
+                ringBatches:new Map(),
+                tickBatches:new Map(),
+                poolAdd:{matrices:[],colors:[]},
+                poolDark:new Map()
+            })
             scene.add(root)
         }
         return sections.get(id)!
     }
-    let scope=section('hull')
+    const pinnedScopes=new Set(['shell','anime12','tower-1','tower1','lift'])
+    let scopeId='hull'
+    function zoneFor(x:number,z:number):string{
+        if(x<-29.05 && x>-41.9 && z>2.05 && z<16.95)return 'anime12'
+        if(x>16.1 && z>1.8)return 'wingSE'
+        if(x<-16.1 && z>1.8)return 'wingSW'
+        if(x>=-16.1 && x<=16.1 && z>14.2)return 'southBays'
+        if((x<-16.1 || x>16.1) && z<=1.8)return 'northSides'
+        return 'central'
+    }
+    function resolveScope(x:number,z:number){
+        return section(pinnedScopes.has(scopeId)?scopeId:zoneFor(x,z))
+    }
+    function mergeGeos(geometries:any[]){
+        let totalVerts=0, totalIdx=0
+        for(const g of geometries){
+            totalVerts+=g.attributes.position.count
+            totalIdx+=g.index?g.index.count:g.attributes.position.count
+        }
+        const positions=new Float32Array(totalVerts*3)
+        const normals=new Float32Array(totalVerts*3)
+        const uvs=new Float32Array(totalVerts*2)
+        const indices=new Uint32Array(totalIdx)
+        let vOff=0, iOff=0
+        for(const g of geometries){
+            const p=g.attributes.position, n=g.attributes.normal, u=g.attributes.uv
+            positions.set(p.array,vOff*3)
+            if(n)normals.set(n.array,vOff*3)
+            if(u)uvs.set(u.array,vOff*2)
+            if(g.index){
+                const arr=g.index.array
+                for(let k=0;k<arr.length;k++)indices[iOff+k]=arr[k]+vOff
+                iOff+=arr.length
+            }else {
+                for(let k=0;k<p.count;k++)indices[iOff+k]=vOff+k
+                iOff+=p.count
+            }
+            vOff+=p.count
+            g.dispose()
+        }
+        const merged=new T.BufferGeometry()
+        merged.setAttribute('position',new T.BufferAttribute(positions,3))
+        merged.setAttribute('normal',new T.BufferAttribute(normals,3))
+        merged.setAttribute('uv',new T.BufferAttribute(uvs,2))
+        merged.setIndex(new T.BufferAttribute(indices,1))
+        merged.computeBoundingSphere()
+        return merged
+    }
     const metal=(color:string,roughness=.36,metalness=.66)=>new T.MeshStandardMaterial({color,roughness,metalness})
     const solid=(color:string)=>new T.MeshBasicMaterial({color,toneMapped:true})
     const shared=archMats?.materials
@@ -58,16 +124,16 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         roughness:.04,metalness:.18,clearcoat:1.0,clearcoatRoughness:.04,reflectivity:1.0,envMapIntensity:1.8,
         depthWrite:false,side:T.DoubleSide
     })
-    const white=new T.MeshStandardMaterial({color:'#fff6ea',emissive:'#f6e2c2',emissiveIntensity:.78,roughness:.28,metalness:.06})
-    const gaugeGlow=new T.MeshStandardMaterial({color:'#ffe4b8',emissive:'#f0b86c',emissiveIntensity:.84,roughness:.30,metalness:.1})
-    const hangarBeacon=new T.MeshStandardMaterial({color:'#ffdca4',emissive:'#e8a446',emissiveIntensity:.88,roughness:.28,metalness:.12})
-    const dockBeacon=new T.MeshStandardMaterial({color:'#86eeff',emissive:'#34c0ff',emissiveIntensity:.94,roughness:.24,metalness:.12})
+    const white=solid('#fff6ea')
+    const gaugeGlow=solid('#ffe4b8')
+    const hangarBeacon=solid('#ffdca4')
+    const dockBeacon=solid('#86eeff')
     const archiveMatte=new T.MeshStandardMaterial({
         color:'#1c2432',roughness:.76,metalness:.18,
         map:tex?.wallAlbedo,normalMap:tex?.wallNormal,roughnessMap:tex?.wallRoughness,
         normalScale:new T.Vector2(.45,.45),envMapIntensity:.75
     })
-    const deepGlow=new T.MeshStandardMaterial({color:'#6cc8f2',emissive:'#32a6e8',emissiveIntensity:.84,roughness:.28,metalness:.14})
+    const deepGlow=solid('#6cc8f2')
     // Tokyo twilight-indigo & warm-oak ACG gallery PBR materials exclusively for Hall 12 (ZERO pink!)
     const galleryIndigo=shared?.galleryIndigo || new T.MeshStandardMaterial({color:'#212e47',roughness:.84,metalness:.05})
     const galleryMat=shared?.galleryMat || new T.MeshStandardMaterial({color:'#151c29',roughness:.90,metalness:.03})
@@ -75,9 +141,10 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     const galleryWalnut=shared?.galleryWalnut || new T.MeshStandardMaterial({color:'#5a3c27',roughness:.34,metalness:.06})
     const galleryDeck=shared?.galleryDeck || new T.MeshStandardMaterial({color:'#6c4d34',roughness:.34,metalness:.06})
     const galleryBrass=shared?.galleryBrass || new T.MeshStandardMaterial({color:'#edd092',roughness:.14,metalness:.96})
-    const galleryShoji=new T.MeshStandardMaterial({color:'#fff3de',emissive:'#ffdfa8',emissiveIntensity:.60,roughness:.60,metalness:.02})
-    const galleryAccentGlow=new T.MeshStandardMaterial({color:'#7cd8ff',emissive:'#6ccfff',emissiveIntensity:.92,roughness:.24,metalness:.08})
-    const galleryWarmWash=new T.MeshStandardMaterial({color:'#fff2da',emissive:'#ffe0a8',emissiveIntensity:.88,roughness:.28,metalness:.06})
+    const galleryShoji=solid('#fff3de')
+    const galleryAccentGlow=solid('#7cd8ff')
+    const galleryWarmWash=solid('#fff2da')
+    const bookBaseMat=metal('#ffffff',.66,.11)
     // Thematic luxury architectural PBR materials for Halls 08–14
     const zenBasalt=new T.MeshStandardMaterial({
         color:'#1e323f',roughness:.66,metalness:.14,
@@ -115,7 +182,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         const m=new T.Mesh(geo,mat)
         m.position.set(x,y,z);m.rotation.set(pitch,yaw,0,'YXZ')
         m.castShadow=cast;m.receiveShadow=true
-        scope.root.add(m)
+        resolveScope(x,z).root.add(m)
         return m
     }
     function beveledColumn(w:number,d:number,h:number,cut:number,bevel:number,mat:any,x:number,y:number,z:number,cast=true){
@@ -134,25 +201,40 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         const m=new T.Mesh(geo,mat)
         m.position.set(x,y,z)
         m.castShadow=cast;m.receiveShadow=true
-        scope.root.add(m)
+        resolveScope(x,z).root.add(m)
         return m
     }
     const pos=new T.Object3D()
     const box=(x:number,y:number,z:number,w:number,h:number,d:number,mat:any,yaw=0,roll=0,pitch=0)=>{
         pos.position.set(x,y,z);pos.scale.set(w,h,d);pos.rotation.set(pitch,yaw,roll,'YXZ');pos.updateMatrix()
-        const { batches }=scope
+        const { batches }=resolveScope(x,z)
         if(!batches.has(mat)) batches.set(mat,[])
         batches.get(mat)!.push(pos.matrix.clone())
     }
+    const colorScratch=new Map<string,any>()
+    const getTint=(hex:string)=>{
+        let c=colorScratch.get(hex)
+        if(!c){c=new T.Color(hex);colorScratch.set(hex,c)}
+        return c
+    }
+    const boxColor=(x:number,y:number,z:number,w:number,h:number,d:number,mat:any,hex:string,yaw=0,roll=0,pitch=0)=>{
+        pos.position.set(x,y,z);pos.scale.set(w,h,d);pos.rotation.set(pitch,yaw,roll,'YXZ');pos.updateMatrix()
+        const { coloredBatches }=resolveScope(x,z)
+        let b=coloredBatches.get(mat)
+        if(!b){b={matrices:[],colors:[]};coloredBatches.set(mat,b)}
+        b.matrices.push(pos.matrix.clone())
+        b.colors.push(getTint(hex))
+    }
     const colors=Object.fromEntries(rooms.map(r=>[r.id,brass]))
     const plane=new T.PlaneGeometry()
+    const tickPlane=new T.PlaneGeometry(.055,.32)
     function face(map:any,x:number,y:number,z:number,w:number,h:number,yaw=0,horizontal=false,opaque=false,toneMapped=false) {
         const mat=new T.MeshBasicMaterial({map,transparent:!opaque,depthWrite:opaque,toneMapped})
         const m=new T.Mesh(plane,mat)
         m.position.set(x,y,z);m.scale.set(w,h,1)
         m.rotation.set(horizontal?-Math.PI/2:0,yaw,0,'YXZ')
         if(horizontal)m.layers.set(1)
-        scope.root.add(m)
+        resolveScope(x,z).root.add(m)
         return m
     }
     const textMaps=new Map<string,any>()
@@ -168,14 +250,44 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         }
         return face(textMaps.get(key),x,y,z,w,h,yaw,ground,false,true)
     }
+    const darkPlaceholder=document.createElement('canvas')
+    darkPlaceholder.width=1;darkPlaceholder.height=1
+    const dpCtx=darkPlaceholder.getContext('2d')!
+    dpCtx.fillStyle='#0e1622';dpCtx.fillRect(0,0,1,1)
+    const clearPlaceholder=document.createElement('canvas')
+    clearPlaceholder.width=1;clearPlaceholder.height=1
+    const lazyBoards=new Map<string,Array<()=>void>>()
+    function lazyCanvasMap(zone:string,w:number,h:number,draw:(c:CanvasRenderingContext2D)=>void,transparent=false){
+        const tex=new T.CanvasTexture(transparent?clearPlaceholder:darkPlaceholder)
+        tex.colorSpace=T.SRGBColorSpace
+        tex.anisotropy=8
+        let drawn=false
+        const materialize=()=>{
+            if(drawn)return
+            drawn=true
+            const cv=document.createElement('canvas')
+            cv.width=w;cv.height=h
+            draw(cv.getContext('2d')!)
+            tex.image=cv
+            tex.needsUpdate=true
+        }
+        ;(tex as any).__materialize=materialize
+        const list=lazyBoards.get(zone)
+        if(list)list.push(materialize)
+        else lazyBoards.set(zone,[materialize])
+        return tex
+    }
+    const deferredPlaqueZones=new Set(['wingSE','wingSW','southBays','anime12'])
     // Precision-machined aerospace museum plaque: beveled 45-deg anodized gunmetal ExtrudeGeometry bezel,
     // champagne aerospace gold hairline border, and matte dark-titanium etched nameplate.
     const plaqueMaps=new Map<string,any>()
     function museumPlaque(eyebrow:string,title:string,x:number,y:number,z:number,w:number,h:number,yaw=0,tilt=0,withBacking=true){
-        const key=eyebrow+'|'+title+'|'+w.toFixed(2)+'|'+h.toFixed(2)
+        const key=eyebrow+'|'+title+'|'+Math.round((w/h)*2)
+        const secId=pinnedScopes.has(scopeId)?scopeId:zoneFor(x,z)
+        const defer=deferredPlaqueZones.has(secId)
         if(!plaqueMaps.has(key)){
             const cw=1024,ch=Math.max(256,Math.round(cw*h/w))
-            plaqueMaps.set(key,canvasMap(T,cw,ch,c=>{
+            const draw=(c:CanvasRenderingContext2D)=>{
                 const bg=c.createLinearGradient(0,0,0,ch)
                 bg.addColorStop(0,'#242c38');bg.addColorStop(1,'#1b222c')
                 c.fillStyle=bg;c.fillRect(0,0,cw,ch)
@@ -199,12 +311,17 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
                 const titleSize=Math.round(ch*.31)
                 c.font=`400 ${titleSize}px "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif`
                 c.fillText(title,cw*.5,ch*.69,cw*.84)
-            }))
+            }
+            plaqueMaps.set(key,defer?lazyCanvasMap(secId,cw,ch,draw):canvasMap(T,cw,ch,draw))
+        }else if(!defer){
+            plaqueMaps.get(key)?.__materialize?.()
         }
         const s=Math.sin(yaw),c=Math.cos(yaw)
+        const highPlaque=y>=4.0
         if(withBacking){
             const cut=Math.min(.09,h*.14), bv=Math.min(.028,h*.045)
-            beveledSlab(w+.18,h+.18,.11,cut,bv,frame,x,y,z,yaw,tilt,false)
+            const slab=beveledSlab(w+.18,h+.18,.11,cut,bv,frame,x,y,z,yaw,tilt,false)
+            if(highPlaque)slab.layers.set(2)
             const dy=-(h*.5+.075), dz=dy*Math.sin(tilt), oy=dy*Math.cos(tilt)
             box(x+s*dz,y+oy,z+c*dz,w+.12,.02,.125,brass,yaw,0,tilt)
         }
@@ -215,16 +332,19 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         m.position.set(x+s*nz,y+ny,z+c*nz)
         m.scale.set(w,h,1)
         m.rotation.set(tilt,yaw,0,'YXZ')
-        scope.root.add(m)
+        if(highPlaque)m.layers.set(2)
+        section(secId).root.add(m)
         return m
     }
-    // Refined Tokyo twilight-indigo & warm-brass gallery plaque for Hall 12 (ZERO pink, cached by key)
+    // Refined Tokyo twilight-indigo & warm-brass gallery plaque for Hall 12 (ZERO pink, cached by aspect bucket)
     const galleryPlaqueMaps=new Map<string,any>()
     function galleryPlaque(eyebrow:string,title:string,x:number,y:number,z:number,w:number,h:number,yaw=0){
-        const key=eyebrow+'|'+title+'|'+w.toFixed(2)+'|'+h.toFixed(2)
+        const key=eyebrow+'|'+title+'|'+Math.round((w/h)*2)
+        const secId=pinnedScopes.has(scopeId)?scopeId:zoneFor(x,z)
+        const defer=deferredPlaqueZones.has(secId)
         if(!galleryPlaqueMaps.has(key)){
             const cw=1024, ch=Math.max(256,Math.round(cw*h/w))
-            galleryPlaqueMaps.set(key,canvasMap(T,cw,ch,c=>{
+            const draw=(c:CanvasRenderingContext2D)=>{
                 const bg=c.createLinearGradient(0,0,cw,ch)
                 bg.addColorStop(0,'#172236');bg.addColorStop(.55,'#1e2c44');bg.addColorStop(1,'#182438')
                 c.fillStyle=bg;c.fillRect(0,0,cw,ch)
@@ -242,15 +362,21 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
                 c.fillStyle='#f6f2e8'
                 c.font=`400 ${Math.round(ch*.31)}px "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif`
                 c.fillText(title,cw*.5,ch*.69,cw*.84)
-            }))
+            }
+            galleryPlaqueMaps.set(key,defer?lazyCanvasMap(secId,cw,ch,draw):canvasMap(T,cw,ch,draw))
+        }else if(!defer){
+            galleryPlaqueMaps.get(key)?.__materialize?.()
         }
         const s=Math.sin(yaw),co=Math.cos(yaw)
-        beveledSlab(w+.18,h+.18,.11,Math.min(.08,h*.14),Math.min(.025,h*.045),galleryWalnut,x,y,z,yaw,0,false)
+        const highPlaque=y>=4.0
+        const slab=beveledSlab(w+.18,h+.18,.11,Math.min(.08,h*.14),Math.min(.025,h*.045),galleryWalnut,x,y,z,yaw,0,false)
+        if(highPlaque)slab.layers.set(2)
         box(x,y-h*.5-.075,z,w+.1,.022,.12,galleryBrass,yaw)
         const m=new T.Mesh(plane,new T.MeshBasicMaterial({map:galleryPlaqueMaps.get(key),toneMapped:true}))
         m.position.set(x+s*.062,y,z+co*.062)
         m.scale.set(w,h,1);m.rotation.set(0,yaw,0,'YXZ')
-        scope.root.add(m)
+        if(highPlaque)m.layers.set(2)
+        section(secId).root.add(m)
         return m
     }
     const shade=canvasMap(T,256,256,c=>{
@@ -258,83 +384,132 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         g.addColorStop(0,'white');g.addColorStop(.18,'#ffffffba');g.addColorStop(.52,'#ffffff45');g.addColorStop(1,'#ffffff00')
         c.fillStyle=g;c.fillRect(0,0,256,256)
     })
+    // Dynamic standalone pool kept for exhibits.ts (attachable to exhibit roots & animatable opacity)
     const pool=(x:number,y:number,z:number,w:number,d:number,color:string,opacity:number)=>{
         const m=face(shade,x,y,z,w,d,0,true)
         m.material.color.set(color);m.material.opacity=opacity
         if(color!=='#000000')m.material.blending=T.AdditiveBlending
         return m
     }
+    // Batched static floor pools collected per spatial section (replaces 53 standalone Mesh+Material draw calls!)
+    const staticPool=(x:number,y:number,z:number,w:number,d:number,color:string,opacity:number)=>{
+        pos.position.set(x,y,z);pos.scale.set(w,d,1);pos.rotation.set(-Math.PI/2,0,0,'YXZ');pos.updateMatrix()
+        const sec=resolveScope(x,z)
+        if(color!=='#000000'){
+            sec.poolAdd.matrices.push(pos.matrix.clone())
+            sec.poolAdd.colors.push(new T.Color(color).multiplyScalar(opacity))
+        }else {
+            const bKey=Math.round(opacity*20)
+            let b=sec.poolDark.get(bKey)
+            if(!b){b={opacity,matrices:[]};sec.poolDark.set(bKey,b)}
+            b.matrices.push(pos.matrix.clone())
+        }
+    }
     function halo(x:number,y:number,z:number,w:number,h:number,color:string){
         const sprite=new T.Sprite(new T.SpriteMaterial({map:shade,color,opacity:.38,transparent:true,blending:T.AdditiveBlending,depthWrite:false}))
-        sprite.position.set(x,y,z);sprite.scale.set(w,h,1);scope.root.add(sprite);return sprite
+        sprite.position.set(x,y,z);sprite.scale.set(w,h,1);resolveScope(x,z).root.add(sprite);return sprite
     }
     const circle=(x:number,z:number,r:number,width:number,y:number,mat:any,from=0,length=2*Math.PI)=>{
-        const ring=new T.Mesh(new T.RingGeometry(r-width,r,128,1,from,length),mat)
-        ring.position.set(x,y,z);ring.rotation.x=-Math.PI/2;ring.layers.set(1);scene.add(ring)
+        const segs=length<Math.PI?32:96
+        const geo=new T.RingGeometry(r-width,r,segs,1,from,length)
+        geo.rotateX(-Math.PI/2)
+        geo.translate(x,y,z)
+        const sec=resolveScope(x,z)
+        let list=sec.ringBatches.get(mat)
+        if(!list){list=[];sec.ringBatches.set(mat,list)}
+        list.push(geo)
     }
-    // Precision-turned multi-step 45-deg beveled LatheGeometry aerospace plinths (eliminates sharp cylinders).
+    const plinthBodyCache=new Map<string,any>()
+    const plinthRingCache=new Map<string,any>()
+    const plinthCoveCache=new Map<string,any>()
+    const plinthCapCache=new Map<string,any>()
+    // Precision-turned multi-step 45-deg beveled LatheGeometry aerospace plinths (shared geometries, no redundant castShadow).
     function lathePlinth(x:number,z:number,r:number,y:number,style:'standard'|'studio'|'pelagic'|'gallery'='standard') {
         const isStudio=style==='studio', isPelagic=style==='pelagic', isGallery=style==='gallery'
-        // Outer chamfered skirt + recessed groove + beveled upper collar
-        const pts=[
-            new T.Vector2(r+.05,0),
-            new T.Vector2(r+.01,y*.18),
-            new T.Vector2(r-.055,y*.38),
-            new T.Vector2(r-.115,y*.44),
-            new T.Vector2(r-.115,y*.66),
-            new T.Vector2(r-.04,y*.72),
-            new T.Vector2(r-.075,y*.92),
-            new T.Vector2(r-.155,y),
-            new T.Vector2(0,y)
-        ]
-        const body=new T.Mesh(new T.LatheGeometry(pts,72),isGallery?galleryWalnut:pilaster)
-        body.position.set(x,0,z);body.castShadow=true;body.receiveShadow=true
-        scope.root.add(body)
+        const sec=resolveScope(x,z)
+        const key=`${r.toFixed(3)}_${y.toFixed(3)}`
+        let bodyGeo=plinthBodyCache.get(key)
+        if(!bodyGeo){
+            const pts=[
+                new T.Vector2(r+.05,0),
+                new T.Vector2(r+.01,y*.18),
+                new T.Vector2(r-.055,y*.38),
+                new T.Vector2(r-.115,y*.44),
+                new T.Vector2(r-.115,y*.66),
+                new T.Vector2(r-.04,y*.72),
+                new T.Vector2(r-.075,y*.92),
+                new T.Vector2(r-.155,y),
+                new T.Vector2(0,y)
+            ]
+            bodyGeo=new T.LatheGeometry(pts,72)
+            plinthBodyCache.set(key,bodyGeo)
+        }
+        const body=new T.Mesh(bodyGeo,isGallery?galleryWalnut:pilaster)
+        body.position.set(x,0,z);body.castShadow=false;body.receiveShadow=true
+        sec.root.add(body)
         // Recessed ambient cove accent ring seated cleanly inside the bevel groove
         const grooveMat=isPelagic?deepGlow:isGallery?galleryBrass:brass
-        const ringGeo=new T.CylinderGeometry(r-.086,r-.086,y*.17,72,1,true)
+        let ringGeo=plinthRingCache.get(key)
+        if(!ringGeo){
+            ringGeo=new T.CylinderGeometry(r-.086,r-.086,y*.17,72,1,true)
+            plinthRingCache.set(key,ringGeo)
+        }
         const ringMesh=new T.Mesh(ringGeo,grooveMat)
-        ringMesh.position.set(x,y*.55,z);ringMesh.receiveShadow=true
-        scope.root.add(ringMesh)
+        ringMesh.position.set(x,y*.55,z);ringMesh.receiveShadow=grooveMat.isMeshStandardMaterial===true
+        sec.root.add(ringMesh)
         // Secondary subtle luminous toe-kick cove hairline
         if(!isStudio){
-            const coveGeo=new T.CylinderGeometry(r-.008,r-.008,Math.max(.016,y*.065),72,1,true)
+            let coveGeo=plinthCoveCache.get(key)
+            if(!coveGeo){
+                coveGeo=new T.CylinderGeometry(r-.008,r-.008,Math.max(.016,y*.065),72,1,true)
+                plinthCoveCache.set(key,coveGeo)
+            }
             const coveMesh=new T.Mesh(coveGeo,isPelagic?dockBeacon:isGallery?galleryAccentGlow:gaugeGlow)
             coveMesh.position.set(x,y*.16,z)
-            scope.root.add(coveMesh)
+            sec.root.add(coveMesh)
         }
         // Flush top deck surface
         const capMat=isStudio?studioDeck:isPelagic?whaleDeck:isGallery?galleryDeck:beam
-        const cap=new T.Mesh(new T.CircleGeometry(r-.152,72),capMat)
+        const rKey=r.toFixed(3)
+        let capGeo=plinthCapCache.get(rKey)
+        if(!capGeo){
+            capGeo=new T.CircleGeometry(r-.152,72)
+            plinthCapCache.set(rKey,capGeo)
+        }
+        const cap=new T.Mesh(capGeo,capMat)
         cap.rotation.x=-Math.PI/2;cap.position.set(x,y+.002,z);cap.receiveShadow=true
-        scope.root.add(cap)
+        sec.root.add(cap)
         // Precision machined top bezel inlay ring + subtle deck AO grounding
         circle(x,z,r-.25,.032,y+.005,isPelagic?light:isGallery?galleryBrass:brass)
         if(isPelagic){
             circle(x,z,r-.34,.022,y+.0055,deepGlow)
             circle(x,z,r+.24,.028,.013,light)
             circle(x,z,r+.42,.024,.014,deepGlow)
-            pool(x,.011,z,r*3.15,r*3.15,'#209cff',.24)
+            staticPool(x,.011,z,r*3.15,r*3.15,'#209cff',.24)
         }else if(isGallery){
             circle(x,z,r-.33,.018,y+.0055,galleryAccentGlow)
             circle(x,z,r+.24,.026,.014,galleryBrass)
-            pool(x,.012,z,r*2.45,r*2.45,'#000000',.52)
+            staticPool(x,.012,z,r*2.45,r*2.45,'#000000',.52)
         }else {
             circle(x,z,r+.26,.024,.012,light)
         }
-        if(!isGallery)pool(x,.008,z,r*2.42,r*2.42,'#000000',.44)
-        if(!isStudio)pool(x,y+.008,z,r*1.9,r*1.68,'#000000',isPelagic?.54:.62)
+        if(!isGallery)staticPool(x,.008,z,r*2.42,r*2.42,'#000000',.44)
+        if(!isStudio)staticPool(x,y+.008,z,r*1.9,r*1.68,'#000000',isPelagic?.54:.62)
         const arcMat=isPelagic?deepGlow:isGallery?galleryBrass:brass
+        const tickMat=isPelagic?light:isGallery?galleryBrass:brass
         for(let i=0;i<4;i++){
             circle(x,z,r+.84,.038,isGallery?.015:.014,arcMat,i*Math.PI/2+.36,.84)
-            // Precision radial compass datum ticks on floor around plinth perimeter (Layer 1)
+            // Precision radial compass datum ticks on floor around plinth perimeter (Layer 1 InstancedMesh per zone)
             const ang=i*Math.PI/2
             const tx=x+Math.sin(ang)*(r+.56), tz=z+Math.cos(ang)*(r+.56)
-            const tick=new T.Mesh(new T.PlaneGeometry(.055,.32),isPelagic?light:isGallery?galleryBrass:brass)
-            tick.rotation.set(-Math.PI/2,ang,0,'YXZ')
-            tick.position.set(tx,isGallery?.015:.014,tz)
-            tick.layers.set(1)
-            scene.add(tick)
+            pos.position.set(tx,isGallery?.015:.014,tz)
+            pos.rotation.set(-Math.PI/2,ang,0,'YXZ')
+            pos.scale.set(1,1,1)
+            pos.updateMatrix()
+            const tSec=resolveScope(tx,tz)
+            let tList=tSec.tickBatches.get(tickMat)
+            if(!tList){tList=[];tSec.tickBatches.set(tickMat,tList)}
+            tList.push(pos.matrix.clone())
         }
     }
     function plinth(x:number,z:number,r:number,y:number,_accent:any,style:'standard'|'studio'|'pelagic'|'gallery'='standard') {
@@ -343,7 +518,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     // Monolithic aerospace titanium-aluminum bulkheads with crisp shadow-gap reveals and champagne gold skirting
     // (placed in 'shell' so outer enclosure receives shadows without blocking overhead skylight sun into interior bays).
     function bulkhead(x:number,z:number,length:number,yaw:number,height:number,window:boolean,_accent:any){
-        const prev=scope; scope=section('shell')
+        const prev=scopeId; scopeId='shell'
         const c=Math.cos(yaw),s=Math.sin(yaw)
         const block=(a:number,y:number,b:number,w:number,h:number,d:number,mat:any,roll=0)=>
             box(x+c*a+s*b,y,z-s*a+c*b,w,h,d,mat,yaw,roll)
@@ -377,7 +552,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
                 block(a,height-.55,.22,size-.18,.5,.38,beam)
             }
         }
-        scope=prev
+        scopeId=prev
     }
     const half=Math.PI*.5
     // Outer perimeter bulkheads (80m x 56m symmetrical orbital station)
@@ -386,7 +561,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     bulkhead(27,-24,22,0,11,true,brass)
     bulkhead(-42,-11,26,half,14,true,brass)
     // Hall 12 (photo) exterior west shell backing (NO inward-facing metal pilasters so paintings stay 100% clean!)
-    scope=section('shell'); box(-42.1,5.5,9.5,.42,11,15,beam); scope=section('hull')
+    scopeId='shell'; box(-42.1,5.5,9.5,.42,11,15,beam); scopeId='hull'
     bulkhead(-42,24.5,15,half,11,true,brass)   // Hall 14 (homepage) panoramic west space window
     bulkhead(38,-11,26,-half,11,false,brass)
     bulkhead(38,17,30,-half,11,true,brass)
@@ -482,9 +657,8 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     gate(-16,19.8,half,4.6,byId.homepage,'研究中枢','04  ·  RESEARCH ARCHIVE')
     gate(-22.5,17,Math.PI,5.4,byId.homepage,byId.essay.title,'13  ·  '+byId.essay.code)
     // Bespoke Transition Portal into Hall 12 (X = -29, Z = 9.2, width = 3.6m):
-    // Built in 'anime12' (castShadow=false) so door frame NEVER casts harsh diagonal shadows across East wall paintings!
-    // Outer Hall 13 side uses deep walnut + brushed champagne-gold casing (eliminating pale gray-green lintel).
-    scope=section('anime12')
+    // Built in 'wingSW' (galleryWalnut/Brass/Oak/Shoji are NOT in shadowCasters -> castShadow=false, AND visible from Hall 13!).
+    scopeId='hull'
     box(-28.72,7.35,9.2,.64,7.3,4.2,galleryWalnut)
     box(-28.38,5.10,9.2,.08,.12,4.24,galleryBrass)
     box(-29.0,3.7,7.32,.96,7.4,.36,galleryWalnut)
@@ -496,7 +670,6 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     box(-29.0,4.76,9.2,.44,.04,3.2,galleryShoji)
     galleryPlaque('12  ·  '+byId.photo.code,byId.photo.title,-28.36,6.35,9.2,3.45,1.02,half)
     box(-29.0,.012,9.2,1.1,.008,3.5,galleryBrass)
-    scope=section('hull')
     // Flush dark-gunmetal parapet seal over East Wing doorway (eliminates pale floating slab opposite 12.8m terrace)
     box(16,11.75,9,.96,1.5,8.2,frame)
 
@@ -526,11 +699,11 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             for(const tz of [18.5,24.5,30.5])truss(-29,tz,h-1.35,26,0)
         }
         // Outer roof deck sits in 'shell' (castShadow=false) so skylight sun streams through trusses cleanly.
-        scope=section('shell')
+        scopeId='shell'
         for(let a=-w/2+1;a<w/2;a+=2.4){
             box(x+a,h+.35,z,2.32,.26,d,beam)
         }
-        scope=section('hull')
+        scopeId='hull'
         // Clean slim linear skylight coffers in main bays; omit in SE/SW wings where bespoke ceilings live.
         if(!isWing){
             for(const sign of [-1,1]){
@@ -562,12 +735,12 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         }
         // Sculpted 45-deg chamfered octagonal aerospace servicing towers flanking Freedom Gundam
         // (wide beveled armor plinth + chamfered titanium core + elevation gauge light slots + corbel-braced decks).
-        scope=section('tower'+side)
+        scopeId='tower'+side
         const a=side*9.9
         // Heavy 45-deg chamfered armor base plinth + soft grounded deck AO contact disc
         beveledColumn(3.3,3.95,1.05,.46,.045,beam,a,.525,-17,true)
         beveledColumn(2.85,3.5,.28,.4,.03,brass,a,1.16,-17,false)
-        pool(a,.01,-17,5.4,6.2,'#000000',.56)
+        staticPool(a,.01,-17,5.4,6.2,'#000000',.56)
         // Main sculpted octagonal beveled titanium-silver servicing tower shaft
         beveledColumn(2.38,3.12,18.7,.38,.05,pilaster,a,10.65,-17,true)
         // Recessed anodized vertical shadow channel + twin vertical warm elevation calibration light slots
@@ -598,7 +771,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             box(px,y+.98,-14.86,pw-.36,.032,.038,light)
             for(let i=-2;i<=2;i++)box(px+i*(pw*.22),y+.49,-14.86,.036,.94,.036,light)
         }
-        scope=section('hull')
+        scopeId='hull'
     }
     box(0,22.35,1,32,1.5,1,frame)
     // Dark brushed gunmetal lobby transition girder (eliminates pale blue flat beam on 12.8m balcony right).
@@ -616,10 +789,10 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         const pane=new T.Mesh(plane,glassMat)
         pane.position.set(x,y,z);pane.scale.set(w,h,1);pane.rotation.y=yaw
         pane.renderOrder=4
-        scope.root.add(pane)
+        resolveScope(x,z).root.add(pane)
         return pane
     }
-    scope=section('tower-1')
+    scopeId='tower-1'
     const {x:lx,z:lz,top,end}=lift
     const eastRail=lx+1.35, westRail=lx-1.35
     const deckX=lx, deckW=eastRail-westRail+.06
@@ -663,8 +836,8 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     box(westRail,top+3.65,end-.06,.028,7.15,.028,light)
     box(westRail,top+7.1,end-.06,.1,.18,.12,brass)
 
-    scope=section('lift')
-    const car=scope.root
+    scopeId='lift'
+    const car=section('lift').root
     box(deckX,-.09,lz,deckW,.22,2.84,plate)
     box(deckX,.035,lz,deckW-.2,.014,2.64,wood)
     // High-contrast yellow-and-black perimeter safety border ("黄线") on lift car floor matching HUD prompt!
@@ -705,7 +878,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     glassPane(deckX,.555,lz-1.36,deckW-.1,.9,0)
     // Subtle recessed brass threshold bars on lift deck.
     for(const sign of [-1,1])box(deckX,.048,lz+sign*1.33,deckW-.24,.014,.055,brass)
-    scope=section('hull')
+    scopeId='hull'
     for(let i=0;i<3;i++)box(lx,.012,lz+1.72+i*.46,1.3,.008,.05,brass)
     // =========================================================================
     // ORBITAL ARCHIVE STATION ("作品档案") — x ∈ [-3.15, 3.15], z ∈ [12.55, 13.85]
@@ -722,7 +895,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     beveledColumn(6.18,1.28,.055,.22,.015,brass,ax,1.0,deskZ,false)
     beveledColumn(6.24,1.38,.09,.24,.022,wood,ax,1.075,deskZ-.02,true)
     box(ax,1.03,deskZ-.7,5.88,.025,.035,brass)
-    pool(ax,.009,deskZ-.08,7.1,2.35,'#000000',.54)
+    staticPool(ax,.009,deskZ-.08,7.1,2.35,'#000000',.54)
     // Refined champagne-bronze crest plaque mounted flush on the desk front fascia (never blocks the center terminal)
     museumPlaque('ARCHIVE  ·  '+String(posts.length).padStart(2,'0')+' ARTICLES','作品档案',ax,.74,deskZ-.65,.98,.26,Math.PI,0)
 
@@ -780,7 +953,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         const s=Math.sin(yaw),co=Math.cos(yaw), off=.041
         sm.position.set(tx+s*Math.cos(tilt)*off,1.29+Math.sin(-tilt)*off,tz+co*Math.cos(tilt)*off)
         sm.scale.set(w,h,1);sm.rotation.set(tilt,yaw,0,'YXZ')
-        scope.root.add(sm)
+        resolveScope(tx,tz).root.add(sm)
     }
     archiveTerminal(ax,deskZ+.06,1.08,.54,Math.PI,'index')
     archiveTerminal(ax-1.22,deskZ+.14,.76,.44,Math.PI-.24,'map')
@@ -792,21 +965,21 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         new T.Vector2(.18,0),new T.Vector2(.17,.025),new T.Vector2(.14,.055),new T.Vector2(.05,.075),new T.Vector2(0,.075)
     ],36)
     const lampBase=new T.Mesh(lampBaseGeo,brass)
-    lampBase.position.set(lampX,1.12,lampZ);lampBase.castShadow=true;lampBase.receiveShadow=true
-    scope.root.add(lampBase)
+    lampBase.position.set(lampX,1.12,lampZ);lampBase.castShadow=false;lampBase.receiveShadow=true
+    resolveScope(lampX,lampZ).root.add(lampBase)
     box(lampX,1.38,lampZ+.03,.032,.5,.032,beam,0,0,-.14)
     box(lampX+.09,1.67,lampZ-.05,.028,.34,.028,light,0,-.42,.38)
-    beveledSlab(.56,.075,.16,.02,.015,frame,lampX+.22,1.76,lampZ-.12,Math.PI-.18,0,true)
+    beveledSlab(.56,.075,.16,.02,.015,frame,lampX+.22,1.76,lampZ-.12,Math.PI-.18,0,false)
     box(lampX+.22,1.718,lampZ-.12,.48,.018,.1,white,Math.PI-.18)
 
-    // 4) Standing hardcover archival volumes, bronze bookends, and index card tray on the right side
-    const bookColors=[metal('#2d3e52',.64,.14),metal('#5c636c',.68,.1),metal('#523c2f',.66,.08),metal('#3a4859',.62,.16),metal('#583539',.64,.1)]
+    // 4) Standing hardcover archival volumes, bronze bookends, and index card tray on the right side (batched with instanceColor!)
+    const bookPalette=['#2d3e52','#5c636c','#523c2f','#3a4859','#583539']
     const bookSpecs=[
         {x:2.12,h:.34,w:.058,d:.24,c:0},{x:2.19,h:.38,w:.062,d:.25,c:1},{x:2.26,h:.31,w:.052,d:.23,c:2},
         {x:2.33,h:.36,w:.064,d:.25,c:3},{x:2.40,h:.33,w:.056,d:.24,c:4},{x:2.47,h:.37,w:.06,d:.25,c:0},{x:2.55,h:.30,w:.054,d:.23,c:1}
     ]
     for(const bk of bookSpecs){
-        box(ax+bk.x,1.12+bk.h*.5,deskZ+.08,bk.w,bk.h,bk.d,bookColors[bk.c])
+        boxColor(ax+bk.x,1.12+bk.h*.5,deskZ+.08,bk.w,bk.h,bk.d,bookBaseMat,bookPalette[bk.c])
         box(ax+bk.x,1.12+bk.h*.76,deskZ+.08-bk.d*.5-.004,bk.w*.82,.018,.008,brass)
         box(ax+bk.x,1.12+bk.h*.24,deskZ+.08-bk.d*.5-.004,bk.w*.82,.012,.008,brass)
     }
@@ -872,7 +1045,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     box(ax,2.34,13.49,1.98,1.3,.06,frame)
     const matrixMesh=new T.Mesh(plane,new T.MeshBasicMaterial({map:matrixMap,toneMapped:true}))
     matrixMesh.position.set(ax,2.34,13.45);matrixMesh.scale.set(1.9,1.22,1);matrixMesh.rotation.y=Math.PI
-    scope.root.add(matrixMesh)
+    resolveScope(ax,13.45).root.add(matrixMesh)
 
     // Left & right alcove bays: 3 tiers of recessed oiled-walnut library shelves with curated archival slipcases
     for(const side of [-1,1]){
@@ -886,7 +1059,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             for(let j=0;j<5;j++){
                 const ox=(j-2)*.26+(tier%2?.04:-.04)
                 const bh=.28+((j*3+tier)%3)*.06
-                box(bx+ox,sy+.022+bh*.5,13.45,.12,bh,.2,bookColors[(j+tier+(side>0?2:0))%bookColors.length])
+                boxColor(bx+ox,sy+.022+bh*.5,13.45,.12,bh,.2,bookBaseMat,bookPalette[(j+tier+(side>0?2:0))%bookPalette.length])
                 box(bx+ox,sy+.022+bh*.72,13.345,.095,.018,.01,brass)
             }
         }
@@ -896,7 +1069,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         beveledColumn(w*.94,d*.94,.54,.2,.032,pilaster,x,.27,z,true)
         beveledColumn(w*.98,d*.98,.06,.22,.016,brass,x,.56,z,false)
         beveledColumn(w*.9,d*.9,.09,.18,.02,wood,x,.63,z,false)
-        pool(x,.009,z,w*1.85,d*1.85,'#000000',.56)
+        staticPool(x,.009,z,w*1.85,d*1.85,'#000000',.56)
     }
 
     const plinthHeights:Record<string,number>={
@@ -907,7 +1080,10 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         const p=stations[id]
         if(!p)continue
         const style=id==='models'?'studio':id==='whale'?'pelagic':id==='photo'?'gallery':'standard'
+        const prevScope=scopeId
+        if(id==='photo')scopeId='anime12'
         plinth(p.x,p.z,p.radius,h,colors[id],style)
+        scopeId=prevScope
     }
     // Minimal champagne-bronze architectural floor inlays (letting honed granite breathe cleanly).
     for(const side of [-1,1]) {
@@ -940,7 +1116,8 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     // Sealed opaque coffered ceiling at y = 4.95m (ZERO starfield leak, ZERO top-right white gap!),
     // narrowed 4.6m Japanese oak & shoji foyer screen sealed to ceiling, ZERO pink, ZERO Z-fighting!
     // =========================================================================
-    scope=section('anime12')
+    scopeId='anime12'
+    const animeRoot=section('anime12').root
     // 1) Seamless matte twilight-indigo interior gallery walls (sealed cleanly to y = 5.05m ceiling!)
     // North Main Curated Wall (front face Z = 2.52, X ∈ [-41.54, -29.46])
     box(-35.5,2.52,2.46,12.24,5.08,.12,galleryIndigo)
@@ -1020,9 +1197,9 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     galleryFloorMesh.position.set(-35.5,.009,9.5)
     galleryFloorMesh.receiveShadow=true
     galleryFloorMesh.layers.set(1)
-    scope.root.add(galleryFloorMesh)
+    animeRoot.add(galleryFloorMesh)
 
-    const galleryFloorCompass=canvasMap(T,512,512,c=>{
+    const galleryFloorCompass=lazyCanvasMap('photo',512,512,c=>{
         c.clearRect(0,0,512,512)
         c.strokeStyle='rgba(220,184,122,0.42)';c.lineWidth=2
         c.beginPath();c.arc(256,256,210,0,Math.PI*2);c.stroke()
@@ -1039,7 +1216,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             c.lineTo(256+Math.cos(a)*222,256+Math.sin(a)*222)
             c.stroke()
         }
-    })
+    },true)
     const galleryCompassMesh=new T.Mesh(
         new T.PlaneGeometry(6.8,6.8),
         new T.MeshBasicMaterial({map:galleryFloorCompass,transparent:true,depthWrite:false,toneMapped:true})
@@ -1047,7 +1224,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     galleryCompassMesh.rotation.x=-Math.PI/2
     galleryCompassMesh.position.set(-35.5,.013,9.5)
     galleryCompassMesh.layers.set(1)
-    scope.root.add(galleryCompassMesh)
+    animeRoot.add(galleryCompassMesh)
 
     // 4) Sealed Opaque Warm-Oak Coffered Gallery Ceiling at y = 4.95m (ZERO starfield leak, ZERO blue seam!)
     box(-35.5,5.08,9.5,13.1,0.24,15.1,galleryIndigo)
@@ -1067,21 +1244,21 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     // Suspended ultra-slim warm-brass & accent-synced central museum luminaire halo at y = 4.74m
     const galleryOuterHalo=new T.Mesh(new T.TorusGeometry(2.85,.04,10,64),galleryBrass)
     galleryOuterHalo.rotation.x=Math.PI/2;galleryOuterHalo.position.set(-35.5,4.74,9.5)
-    scope.root.add(galleryOuterHalo)
+    animeRoot.add(galleryOuterHalo)
     const galleryInnerHalo=new T.Mesh(new T.TorusGeometry(2.42,.028,10,64),galleryAccentGlow)
     galleryInnerHalo.rotation.x=Math.PI/2;galleryInnerHalo.position.set(-35.5,4.77,9.5)
-    scope.root.add(galleryInnerHalo)
+    animeRoot.add(galleryInnerHalo)
     // Sleek architectural North frieze plaque centered right above the hero landscape frame!
     galleryPlaque('12  ·  ACG GALLERY  ·  按 V 切换 3 套画展','次元画廊 · 时光相册',-35.5,4.58,2.54,3.1,.44,0)
 
     // 5) Curated Museum-Grade 12-Frame Layout (Elevated North Row, Clean Single-Plane Mat, +0.025m Anti-Z-Fighting!)
-    const pictureWashTex=canvasMap(T,128,128,c=>{
+    const pictureWashTex=lazyCanvasMap('photo',128,128,c=>{
         const g=c.createRadialGradient(64,26,6,64,58,64)
         g.addColorStop(0,'rgba(255,240,210,0.44)')
         g.addColorStop(.45,'rgba(255,232,196,0.18)')
         g.addColorStop(1,'rgba(255,224,180,0)')
         c.fillStyle=g;c.fillRect(0,0,128,128)
-    })
+    },true)
     type AnimeFrameSlot={
         kind:'portrait'|'landscape'
         slotIndex:number
@@ -1124,26 +1301,30 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         }
         return tex
     }
-    for(const slot of animeSlots){
+    const pictureWashMat=new T.MeshBasicMaterial({
+        map:pictureWashTex,transparent:true,blending:T.AdditiveBlending,depthWrite:false,toneMapped:true
+    })
+    const washInst=new T.InstancedMesh(plane,pictureWashMat,animeSlots.length)
+    const matInst=new T.InstancedMesh(plane,galleryMat,animeSlots.length)
+    animeSlots.forEach((slot,idx)=>{
         const s=Math.sin(slot.yaw), co=Math.cos(slot.yaw)
         const fw=slot.maxW+.22, fh=slot.maxH+.22
-        // Soft downward warm picture-light wall-wash halo right on the dark indigo gallery wall behind each frame
-        const washMesh=new T.Mesh(plane,new T.MeshBasicMaterial({
-            map:pictureWashTex,transparent:true,blending:T.AdditiveBlending,depthWrite:false,toneMapped:true
-        }))
-        washMesh.position.set(slot.x+s*.006,slot.y+.22,slot.z+co*.006)
-        washMesh.scale.set(fw*1.42,fh*1.38,1)
-        washMesh.rotation.set(0,slot.yaw,0,'YXZ')
-        scope.root.add(washMesh)
+        // Soft downward warm picture-light wall-wash halo batched into 1 InstancedMesh (12 -> 1 DC)
+        pos.position.set(slot.x+s*.006,slot.y+.22,slot.z+co*.006)
+        pos.scale.set(fw*1.42,fh*1.38,1)
+        pos.rotation.set(0,slot.yaw,0,'YXZ')
+        pos.updateMatrix()
+        washInst.setMatrixAt(idx,pos.matrix)
         // East niches get warm-oak recessed niche surrounds
         if(slot.slotIndex>=8){
             box(slot.x+s*.015,slot.y,slot.z+co*.015,fw+.38,fh+.38,.03,galleryOak,slot.yaw)
         }
-        // Single matte dark-charcoal matboard plane + 4-bar slim walnut/brass molding (ZERO coplanar backing overlap!)
-        const matMesh=new T.Mesh(plane,galleryMat)
-        matMesh.position.set(slot.x+s*.055,slot.y,slot.z+co*.055)
-        matMesh.scale.set(fw,fh,1);matMesh.rotation.set(0,slot.yaw,0,'YXZ')
-        scope.root.add(matMesh)
+        // Single matte dark-charcoal matboard plane batched into 1 InstancedMesh (12 -> 1 DC)
+        pos.position.set(slot.x+s*.055,slot.y,slot.z+co*.055)
+        pos.scale.set(fw,fh,1)
+        pos.rotation.set(0,slot.yaw,0,'YXZ')
+        pos.updateMatrix()
+        matInst.setMatrixAt(idx,pos.matrix)
         // 4 outer slim walnut & brass frame rails surrounding the matboard
         box(slot.x+s*.058,slot.y+fh*.5+.025,slot.z+co*.058,fw+.10,.05,.045,galleryWalnut,slot.yaw)
         box(slot.x+s*.058,slot.y-fh*.5-.025,slot.z+co*.058,fw+.10,.05,.045,galleryWalnut,slot.yaw)
@@ -1166,17 +1347,21 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         const artMesh=new T.Mesh(plane,artMat)
         artMesh.position.set(slot.x+s*.080,slot.y,slot.z+co*.080)
         artMesh.rotation.set(0,slot.yaw,0,'YXZ')
-        scope.root.add(artMesh)
+        animeRoot.add(artMesh)
         slot.mesh=artMesh
-    }
+    })
+    washInst.instanceMatrix.needsUpdate=true;washInst.computeBoundingSphere();washInst.raycast=noopRaycast
+    matInst.instanceMatrix.needsUpdate=true;matInst.computeBoundingSphere();matInst.raycast=noopRaycast
+    animeRoot.add(washInst,matInst)
     let animeSetIdx=0
     let animeLoaded=false
     function applyAnimeSet(idx:number){
+        archMats?.initGalleryTextures?.()
         animeLoaded=true
         animeSetIdx=((idx%animePhotoSets.length)+animePhotoSets.length)%animePhotoSets.length
         const set=animePhotoSets[animeSetIdx]
         galleryAccentGlow.color.set(set.accent)
-        galleryAccentGlow.emissive.set(set.accent)
+        if((galleryAccentGlow as any).emissive)(galleryAccentGlow as any).emissive.set(set.accent)
         for(const slot of animeSlots){
             const list=slot.kind==='landscape'?set.landscapes:set.portraits
             const item=list[slot.slotIndex%list.length]
@@ -1204,11 +1389,12 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
 
     // =========================================================================
     // BESPOKE THEMATIC INTERIOR ARCHITECTURE FOR HALLS 08, 09, 10, 11, 13, 14
+    // (Remote procedural boards use 1x1 placeholders and draw lazily on warmupZone/first visibility!)
     // =========================================================================
-    scope=section('hull')
+    scopeId='hull'
 
     // --- HALL 08 (news · 热点瞭望): Global News Intelligence Wall Screen + Editorial Rail + Brass Floor Compass ---
-    const newsWallMap=canvasMap(T,1024,440,c=>{
+    const newsWallMap=lazyCanvasMap('news',1024,440,c=>{
         const bg=c.createLinearGradient(0,0,0,440)
         bg.addColorStop(0,'#0e1826');bg.addColorStop(1,'#09101a')
         c.fillStyle=bg;c.fillRect(0,0,1024,440)
@@ -1247,7 +1433,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     box(21.5,.85,3.0,.46,.02,.03,dockBeacon)
 
     // --- HALL 09 (tracking · 追踪实验): Optical Calibration Targets & Curve Telemetry Monitors ---
-    const trackBoard=(mode:'target'|'curve')=>canvasMap(T,512,380,c=>{
+    const trackBoard=(mode:'target'|'curve')=>lazyCanvasMap('tracking',512,380,c=>{
         c.fillStyle='#101824';c.fillRect(0,0,512,380)
         c.strokeStyle='rgba(255,188,104,.38)';c.lineWidth=2;c.strokeRect(14,14,484,352)
         if(mode==='target'){
@@ -1286,8 +1472,8 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         box(27.50,4.76,tz,.08,.035,3.4,hangarBeacon)
         galleryBoard(trackBoard(mode),27.55,3.4,tz,3.3,2.42,half,'#dce6f2')
     }
-    // High-precision optical mocap floor calibration grid around (32.5, 9.5) (Layer 1)
-    const mocapFloorTex=canvasMap(T,512,512,c=>{
+    // High-precision optical mocap floor calibration grid around (32.5, 9.5) (Layer 1, lazily painted)
+    const mocapFloorTex=lazyCanvasMap('tracking',512,512,c=>{
         c.clearRect(0,0,512,512)
         c.strokeStyle='rgba(255,188,104,0.22)';c.lineWidth=1.4
         for(let i=32;i<512;i+=48){
@@ -1297,13 +1483,13 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         c.beginPath();c.arc(256,256,190,0,Math.PI*2);c.stroke()
         c.strokeStyle='rgba(124,232,207,0.42)';c.lineWidth=1.8
         c.beginPath();c.arc(256,256,225,0,Math.PI*2);c.stroke()
-    })
+    },true)
     const mocapFloorMesh=new T.Mesh(new T.PlaneGeometry(7.6,7.6),new T.MeshBasicMaterial({map:mocapFloorTex,transparent:true,depthWrite:false,toneMapped:true}))
     mocapFloorMesh.rotation.x=-Math.PI/2;mocapFloorMesh.position.set(32.5,.014,9.5);mocapFloorMesh.layers.set(1)
-    scope.root.add(mocapFloorMesh)
+    resolveScope(32.5,9.5).root.add(mocapFloorMesh)
 
     // --- HALL 10 (paper · 排版工坊): Warm Walnut Architectural Bookshelves + Academic Golden-Ratio Typography Plate ---
-    const paperShelfCols=[metal('#2d3e52',.66,.12),metal('#5c4033',.68,.08),metal('#3e4c5e',.64,.14),metal('#634d3b',.66,.08),metal('#4c3238',.66,.1)]
+    const paperShelfPalette=['#2d3e52','#5c4033','#3e4c5e','#634d3b','#4c3238']
     for(const sz of [19.4,29.6]){
         // Flanking full-height walnut bookshelves along West wall X = 16.58 (clearing center typography plate at Z = 24.5)
         box(16.52,2.8,sz,.42,5.0,3.2,beam)
@@ -1314,7 +1500,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             if(tier%2===0)box(16.72,ty-.035,sz,.04,.016,2.8,white)
             for(let b=0;b<10;b++){
                 const bz=sz-1.3+b*.28, bh=.36+((b*3+tier)%3)*.08
-                box(16.62,ty+.025+bh*.5,bz,.22,bh,.14,paperShelfCols[(b+tier)%paperShelfCols.length])
+                boxColor(16.62,ty+.025+bh*.5,bz,.22,bh,.14,bookBaseMat,paperShelfPalette[(b+tier)%paperShelfPalette.length])
             }
         }
     }
@@ -1327,11 +1513,11 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             box(26.19,ty,sz,.022,.02,2.82,brass)
             for(let b=0;b<9;b++){
                 const bz=sz-1.2+b*.30, bh=.38+((b+tier*2)%3)*.07
-                box(26.38,ty+.025+bh*.5,bz,.2,bh,.14,paperShelfCols[(b+tier+2)%paperShelfCols.length])
+                boxColor(26.38,ty+.025+bh*.5,bz,.2,bh,.14,bookBaseMat,paperShelfPalette[(b+tier+2)%paperShelfPalette.length])
             }
         }
     }
-    const typoPlateMap=canvasMap(T,768,540,c=>{
+    const typoPlateMap=lazyCanvasMap('paper',768,540,c=>{
         c.fillStyle='#19212e';c.fillRect(0,0,768,540)
         c.strokeStyle='rgba(220,184,122,.5)';c.lineWidth=2;c.strokeRect(20,20,728,500)
         // Golden-ratio thesis page spread diagram
@@ -1365,7 +1551,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         }
         box(27.56,5.92,sz,.16,.06,3.45,brass)
     }
-    const ledgerWallMap=canvasMap(T,768,460,c=>{
+    const ledgerWallMap=lazyCanvasMap('ledger',768,460,c=>{
         c.fillStyle='#121822';c.fillRect(0,0,768,460)
         c.strokeStyle='rgba(255,224,154,.44)';c.lineWidth=2;c.strokeRect(18,18,732,424)
         c.fillStyle='#ffe09a';c.font='700 20px monospace';c.fillText('MONTHLY LEDGER  //  LOCAL PRIVACY BREAKDOWN',38,54)
@@ -1390,8 +1576,8 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         box(-16.56,3.5,rz,.08,5.6,.14,pilaster)
         box(-16.61,3.5,rz,.025,5.3,.03,brass)
     }
-    pool(-22.5,.015,9.5,11.6,13.6,'#1a88c8',.14)
-    const essayWallMap=canvasMap(T,840,520,c=>{
+    staticPool(-22.5,.015,9.5,11.6,13.6,'#1a88c8',.14)
+    const essayWallMap=lazyCanvasMap('essay',840,520,c=>{
         const g=c.createLinearGradient(0,0,0,520)
         g.addColorStop(0,'#12202c');g.addColorStop(.58,'#182c3a');g.addColorStop(1,'#0d1924')
         c.fillStyle=g;c.fillRect(0,0,840,520)
@@ -1413,7 +1599,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     galleryBoard(essayWallMap,-17.13,3.45,9.5,4.35,2.68,-half+.24,'#eff7ff')
 
     // --- HALL 14 (homepage · 建站手记): Symmetrical 18° Cant-Inward Illuminated Timeline Wings in Main Arrival View! ---
-    const timelineBoard=(side:'left'|'right')=>canvasMap(T,840,520,c=>{
+    const timelineBoard=(side:'left'|'right')=>lazyCanvasMap('homepage',840,520,c=>{
         const g=c.createLinearGradient(0,0,0,520)
         g.addColorStop(0,'#111c2c');g.addColorStop(1,'#0b1320')
         c.fillStyle=g;c.fillRect(0,0,840,520)
@@ -1462,7 +1648,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     box(dx,1.02,dz+9.2,5.1,.045,.07,hangarBeacon)
     for(const rx of [-2,-1,0,1,2])box(dx+rx*1.05,.86,dz+9.04,.1,.48,.46,pilaster,0,0,-.48)
     // Subtle orbital drydock deck-wash pools flanking the slipway cradle shoulders (brighter cool bounce on hull flanks)
-    for(const side of [-1,1])for(const oz of [-6.5,0,6.5])pool(dx+side*4.1,.015,dz+oz,4.2,5.6,'#38c2ff',.22)
+    for(const side of [-1,1])for(const oz of [-6.5,0,6.5])staticPool(dx+side*4.1,.015,dz+oz,4.2,5.6,'#38c2ff',.22)
     for(const side of [-1,1]){
         box(dx+3*side,.75,dz,.16,.12,19,brass)
         box(dx+2.62*side,.75,dz,.12,.09,18.7,plate)
@@ -1493,19 +1679,20 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     box(34.6,.56,-9.8,1.94,1.12,9.8,plate)
     box(34.6,1.15,-9.8,2.0,.06,9.88,brass)
     box(34.6,1.21,-9.8,1.9,.08,9.76,wood)
-    // Exhibition prints use tone-mapped low-glare museum materials inside recessed dark mats.
+    // Exhibition prints use tone-mapped low-glare museum materials inside recessed dark mats (Layer 2 -> off mirror pass).
     function galleryBoard(map:any,x:number,y:number,z:number,w:number,h:number,yaw:number,tint='#d0dae4'){
         const mat=new T.MeshBasicMaterial({map,color:tint,toneMapped:true})
         const m=new T.Mesh(plane,mat)
         m.position.set(x,y,z);m.scale.set(w,h,1);m.rotation.set(0,yaw,0,'YXZ')
-        scope.root.add(m)
+        m.layers.set(2)
+        resolveScope(x,z).root.add(m)
         return m
     }
     const posterLoader=new T.TextureLoader()
     const lazyPrintZones=new Map<string,Array<()=>void>>()
     function print(zone:string,url:string,x:number,y:number,z:number,w:number,h:number,yaw:number,tint='#d2dce6',sill:any=plate){
         const s=Math.sin(yaw),c=Math.cos(yaw)
-        const targetScope=scope
+        const targetScopeId=pinnedScopes.has(scopeId)?scopeId:zoneFor(x,z)
         box(x,y,z,w+.34,h+.36,.16,frame,yaw)
         box(x+s*.05,y,z+c*.05,w+.1,h+.1,.07,dark,yaw)
         box(x,y-h/2-.14,z,w+.3,.028,.21,sill,yaw)
@@ -1513,13 +1700,13 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             posterLoader.load(file(base,url),(map:any)=>{
                 const ratio=map.image.width/map.image.height
                 map.colorSpace=T.SRGBColorSpace; map.anisotropy=4
-                const prev=scope; scope=targetScope
+                const prev=scopeId; scopeId=targetScopeId
                 galleryBoard(map,x+s*.105,y,z+c*.105,Math.min(w,h*ratio),Math.min(h,w/ratio),yaw,tint)
-                scope=prev
+                scopeId=prev
             },undefined,()=>{
-                const prev=scope; scope=targetScope
+                const prev=scopeId; scopeId=targetScopeId
                 text('IMAGE  /  OFFLINE',x+s*.105,y,z+c*.105,w*.7,.3,'#ffb767',yaw)
-                scope=prev
+                scopeId=prev
             })
         }
         const list=lazyPrintZones.get(zone)
@@ -1560,8 +1747,41 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             if(r.id==='mimir')print('mimir',url+f,-13.2+i*5.17,3.1,31.24,4.56,2.86,Math.PI,'#556272',colors.mimir)
         })
     }
+    const zoneGroupMap:Record<string,string[]>={
+        southBays:['whale','mimir'],
+        wingSE:['news','tracking','paper','ledger'],
+        wingSW:['essay','homepage'],
+        anime12:['photo']
+    }
+    const roomToSection:Record<string,string>={
+        whale:'southBays',mimir:'southBays',
+        news:'wingSE',tracking:'wingSE',paper:'wingSE',ledger:'wingSE',
+        essay:'wingSW',homepage:'wingSW',
+        photo:'anime12'
+    }
     function warmupZone(zone:string){
-        if(zone==='photo'&&!animeLoaded)applyAnimeSet(animeSetIdx)
+        const secBoards=lazyBoards.get(zone)
+        if(secBoards){
+            lazyBoards.delete(zone)
+            for(const run of secBoards)run()
+        }
+        const mapped=zoneGroupMap[zone]
+        if(mapped){
+            for(const sub of mapped)warmupZone(sub)
+            return
+        }
+        const parentSec=roomToSection[zone]
+        if(parentSec){
+            const pb=lazyBoards.get(parentSec)
+            if(pb){
+                lazyBoards.delete(parentSec)
+                for(const run of pb)run()
+            }
+        }
+        if(zone==='photo'){
+            archMats?.initGalleryTextures?.()
+            if(!animeLoaded)applyAnimeSet(animeSetIdx)
+        }
         const jobs=lazyPrintZones.get(zone)
         if(jobs){
             lazyPrintZones.delete(zone)
@@ -1570,7 +1790,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     }
     // Bay 06 Blue Whale Deep-Sea Sanctuary: stepped architectural light ribs, bathymetric backdrop,
     // framed pelagic study anchors, and layered indirect ocean-blue wall-wash lighting.
-    const whaleBackdrop=canvasMap(T,1024,512,c=>{
+    const whaleBackdrop=lazyCanvasMap('whale',1024,512,c=>{
         const bg=c.createLinearGradient(0,0,0,512)
         bg.addColorStop(0,'#0b2c4c');bg.addColorStop(.45,'#071c34');bg.addColorStop(1,'#040e1d')
         c.fillStyle=bg;c.fillRect(0,0,1024,512)
@@ -1613,12 +1833,12 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         box(rx,4.05,31.36,.24,6.9,.34,marine)
         box(rx+(rx<8?.13:-.13),4.05,31.26,.032,6.4,.05,deepGlow)
     }
-    for(const x of [3.8,8,12.2])pool(x,.016,30.65,4.2,2.6,'#2ca8ff',.24)
+    for(const x of [3.8,8,12.2])staticPool(x,.016,30.65,4.2,2.6,'#2ca8ff',.24)
     // West dividing wall (x = 0.48, facing +X): 3 curated pelagic study plates + vertical architectural light ribs.
     const studyTitles=['SILHOUETTE  /  01','ACOUSTIC WAVE  /  02','DEPTH STRATA  /  03']
     studyTitles.forEach((caption,idx)=>{
         const pz=18.8+idx*4.8
-        const studyMap=canvasMap(T,512,360,c=>{
+        const studyMap=lazyCanvasMap('whale',512,360,c=>{
             const g=c.createLinearGradient(0,0,0,360)
             g.addColorStop(0,'#0b2742');g.addColorStop(1,'#051120')
             c.fillStyle=g;c.fillRect(0,0,512,360)
@@ -1665,7 +1885,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         box(.46,3.6,pz,.16,2.78,3.82,frame)
         box(.5,2.14,pz,.2,.032,3.76,deepGlow)
         galleryBoard(studyMap,.55,3.6,pz,3.5,2.45,half,'#cad9e8')
-        pool(1.25,.016,pz,2.2,3.4,'#2aa4ff',.22)
+        staticPool(1.25,.016,pz,2.2,3.4,'#2aa4ff',.22)
     })
     for(const rz of [16.3,21.2,26.0,30.7]){
         box(.48,3.95,rz,.26,6.8,.22,marine)
@@ -1675,7 +1895,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     for(const rz of [17.2,21.4,25.6,29.8]){
         box(15.52,3.95,rz,.26,6.8,.22,marine)
         box(15.38,3.95,rz,.035,6.2,.045,deepGlow)
-        pool(14.7,.016,rz,2.2,3.4,'#2aa4ff',.2)
+        staticPool(14.7,.016,rz,2.2,3.4,'#2aa4ff',.2)
     }
     box(15.48,2.48,23.5,.09,.042,14.6,deepGlow)
     // Refined fair-faced concrete & warm walnut architectural archive consoles in Bay 04 (Mimir)
@@ -1691,26 +1911,150 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
 
     const cube=new T.BoxGeometry()
     const shadowCasters=new Set<any>([plate,pilaster,beam,frame,wood])
-    for(const [secId,{root,batches}] of sections.entries())for(const [mat,matrices] of batches){
-        const group=new T.InstancedMesh(cube,mat,matrices.length)
-        matrices.forEach((m,i)=>group.setMatrixAt(i,m))
-        group.receiveShadow=mat.isMeshStandardMaterial===true
-        group.castShadow=secId!=='lift' && secId!=='shell' && secId!=='anime12' && shadowCasters.has(mat)
-        group.computeBoundingSphere()
-        root.add(group)
+    const poolAddMat=new T.MeshBasicMaterial({
+        map:shade,color:'#ffffff',transparent:true,opacity:1,
+        blending:T.AdditiveBlending,depthWrite:false,toneMapped:false
+    })
+    const poolDarkMats=new Map<number,any>()
+    const getPoolDarkMat=(bKey:number,opacity:number)=>{
+        let m=poolDarkMats.get(bKey)
+        if(!m){
+            m=new T.MeshBasicMaterial({
+                map:shade,color:'#000000',transparent:true,opacity,depthWrite:false,toneMapped:false
+            })
+            poolDarkMats.set(bKey,m)
+        }
+        return m
+    }
+    for(const [secId,{root,batches,coloredBatches,ringBatches,tickBatches,poolAdd,poolDark}] of sections.entries()){
+        for(const [mat,matrices] of batches){
+            const inst=new T.InstancedMesh(cube,mat,matrices.length)
+            matrices.forEach((m,i)=>inst.setMatrixAt(i,m))
+            inst.instanceMatrix.needsUpdate=true
+            inst.receiveShadow=mat.isMeshStandardMaterial===true
+            inst.castShadow=secId!=='lift' && secId!=='shell' && secId!=='anime12' && shadowCasters.has(mat)
+            inst.computeBoundingSphere()
+            root.add(inst)
+        }
+        for(const [mat,{matrices,colors:cols}] of coloredBatches){
+            const inst=new T.InstancedMesh(cube,mat,matrices.length)
+            for(let i=0;i<matrices.length;i++){
+                inst.setMatrixAt(i,matrices[i])
+                inst.setColorAt(i,cols[i])
+            }
+            inst.instanceMatrix.needsUpdate=true
+            if(inst.instanceColor)inst.instanceColor.needsUpdate=true
+            inst.receiveShadow=mat.isMeshStandardMaterial===true
+            inst.castShadow=false
+            inst.computeBoundingSphere()
+            root.add(inst)
+        }
+        for(const [mat,geos] of ringBatches){
+            if(!geos.length)continue
+            const m=new T.Mesh(mergeGeos(geos),mat)
+            m.layers.set(1)
+            m.receiveShadow=mat.isMeshStandardMaterial===true
+            m.raycast=noopRaycast
+            root.add(m)
+        }
+        for(const [mat,matrices] of tickBatches){
+            if(!matrices.length)continue
+            const inst=new T.InstancedMesh(tickPlane,mat,matrices.length)
+            matrices.forEach((m,i)=>inst.setMatrixAt(i,m))
+            inst.instanceMatrix.needsUpdate=true
+            inst.layers.set(1)
+            inst.receiveShadow=mat.isMeshStandardMaterial===true
+            inst.raycast=noopRaycast
+            inst.computeBoundingSphere()
+            root.add(inst)
+        }
+        if(poolAdd.matrices.length){
+            const inst=new T.InstancedMesh(plane,poolAddMat,poolAdd.matrices.length)
+            for(let i=0;i<poolAdd.matrices.length;i++){
+                inst.setMatrixAt(i,poolAdd.matrices[i])
+                inst.setColorAt(i,poolAdd.colors[i])
+            }
+            inst.instanceMatrix.needsUpdate=true
+            if(inst.instanceColor)inst.instanceColor.needsUpdate=true
+            inst.layers.set(1)
+            inst.raycast=noopRaycast
+            inst.computeBoundingSphere()
+            root.add(inst)
+        }
+        for(const [bKey,{opacity,matrices}] of poolDark){
+            if(!matrices.length)continue
+            const inst=new T.InstancedMesh(plane,getPoolDarkMat(bKey,opacity),matrices.length)
+            matrices.forEach((m,i)=>inst.setMatrixAt(i,m))
+            inst.instanceMatrix.needsUpdate=true
+            inst.layers.set(1)
+            inst.raycast=noopRaycast
+            inst.computeBoundingSphere()
+            root.add(inst)
+        }
+    }
+    section('anime12').root.visible=false
+
+    const warmedSections=new Set<string>()
+    function setSecVisible(id:string,visible:boolean){
+        const sec=sections.get(id)
+        if(sec)sec.root.visible=visible
+    }
+    function updateVisibility(camera:any,opening:boolean):boolean{
+        const cx=camera.position.x, cy=camera.position.y, cz=camera.position.z
+        const inSealedPhoto=!opening && cx<-29.4 && cx>-41.8 && cz>2.4 && cz<16.6 && cy<4.95
+        const deepSealedPhoto=inSealedPhoto && cx<-31.5
+        const animeVisible=!opening && cx<-16.2 && cz>1.2 && cz<17.8
+
+        setSecVisible('anime12',animeVisible)
+        if(animeVisible && !warmedSections.has('anime12') && cx<-26.5){
+            warmedSections.add('anime12')
+            warmupZone('anime12')
+        }
+
+        if(inSealedPhoto){
+            setSecVisible('central',false)
+            setSecVisible('northSides',false)
+            setSecVisible('southBays',false)
+            setSecVisible('wingSE',false)
+            setSecVisible('tower-1',false)
+            setSecVisible('tower1',false)
+            setSecVisible('lift',false)
+            setSecVisible('shell',!deepSealedPhoto)
+            setSecVisible('wingSW',!deepSealedPhoto)
+            return true
+        }
+
+        setSecVisible('central',true)
+        setSecVisible('shell',true)
+        setSecVisible('northSides',true)
+
+        const wingSEVis=!opening && (cx>6.0 || (cx>-2 && cz>-2))
+        const wingSWVis=!opening && ((cx<-6.0 && cz>-12.0) || cx<-15.8)
+        const southBaysVis=!opening && !(cx>16.4 && cz>16.5)
+
+        setSecVisible('wingSE',wingSEVis)
+        setSecVisible('wingSW',wingSWVis)
+        setSecVisible('southBays',southBaysVis)
+
+        if(wingSEVis && !warmedSections.has('wingSE')){warmedSections.add('wingSE');warmupZone('wingSE')}
+        if(wingSWVis && !warmedSections.has('wingSW')){warmedSections.add('wingSW');warmupZone('wingSW')}
+        if(southBaysVis && !warmedSections.has('southBays')){warmedSections.add('southBays');warmupZone('southBays')}
+
+        return false
     }
     function sightline(id:string,camera:any) {
-        // Only remove the near service tower / panoramic lift if it would occlude Freedom in orbit mode.
+        // Only remove the near service tower / panoramic lift if it would occlude Freedom in orbit mode (or inside sealed Hall 12).
+        const inSealed=camera.position.x<-29.4 && camera.position.x>-41.8 && camera.position.z>2.4 && camera.position.z<16.6 && camera.position.y<4.95
         for(const side of [-1,1]){
             const dx=camera.position.x*side,dz=camera.position.z-stations.freedom.z
             const lateral=Math.abs(dx*5.6+dz*9.9)
             const inFront=dx*9.9-dz*5.6>0
             const hideTower=id==='freedom' && inFront && lateral<Math.hypot(dx,dz)*9.7
             const hideLift=id==='freedom' && side<0 && camera.position.x<-8.5 && camera.position.z>-15.5 && camera.position.z<3.5
-            const hide=hideTower || hideLift
+            const hide=inSealed || hideTower || hideLift
             section('tower'+side).root.visible=!hide
             if(side<0)car.visible=!hide
         }
     }
-    return {pool,halo,text,metal,solid,sightline,car,switchAnimeSet,animeSetInfo,warmupZone}
+    return {pool,halo,text,metal,solid,sightline,car,switchAnimeSet,animeSetInfo,warmupZone,updateVisibility}
 }

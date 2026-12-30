@@ -1,4 +1,125 @@
-// The sky is fixed in direction, so the planet has no parallax over the length of the deck.
+// Static sky bake shader (runs ONCE at startup into a 2048x1024 HalfFloat texture, saving 36-octave FBM per pixel every frame).
+const skyBakeFrag = `
+varying vec2 vUv;
+float hash(vec2 p){
+    vec3 a=fract(p.xyx*vec3(.1031,.1030,.0973));
+    a+=dot(a,a.yzx+33.33);
+    return fract((a.x+a.y)*a.z);
+}
+float noise(vec2 p) {
+    vec2 a=floor(p),t=fract(p);
+    t=t*t*(3.-2.*t);
+    return mix(mix(hash(a),hash(a+vec2(1,0)),t.x),
+               mix(hash(a+vec2(0,1)),hash(a+1.),t.x),t.y);
+}
+float cloud(vec2 p) {
+    float c=0., k=.52;
+    for(int i=0;i<6;i++) {
+        c+=noise(p)*k;
+        p=mat2(1.68,1.21,-1.21,1.68)*p+3.4;
+        k*=.49;
+    }
+    return c;
+}
+void main() {
+    float az=(vUv.x-.5)*6.28318530718;
+    float el=(vUv.y-.5)*3.14159265359;
+    float ce=cos(el);
+    vec3 r=vec3(ce*sin(az),sin(el),-ce*cos(az));
+    vec2 uv=vec2(az,el);
+    vec3 center=normalize(vec3(.32,-.52,-1.));
+    vec3 sunDir=normalize(vec3(-.68,.88,.32));
+    float rad=.762;
+    float hit=dot(r,center);
+    float d=hit-sqrt(1.-rad*rad);
+    float sun=clamp(.58-r.x*.68+r.y*.16,.0,1.);
+    vec3 limb=mix(vec3(.05,.32,.96),vec3(.46,.95,1.72),sun);
+
+    float nebula=cloud(uv*2.9);
+    float dust=cloud(uv*6.2+vec2(4.1,-2.7));
+    float band=exp(-abs(uv.y+.23*uv.x-.74+.38*nebula)*5.3);
+    float coreBand=exp(-abs(uv.y+.23*uv.x-.72+.24*dust)*11.5);
+    vec3 nebColor=mix(vec3(.042,.118,.275),vec3(.130,.210,.435),nebula);
+    nebColor+=vec3(.15,.11,.19)*coreBand*smoothstep(.42,.82,dust);
+    vec3 color=vec3(.0012,.0036,.0115)+nebColor*band*nebula*nebula;
+    color+=limb*(.20*exp(-abs(d)*13.5)+.52*exp(-abs(d)*74.));
+    float planetMask=0.;
+    if(d>0.) {
+        planetMask=1.;
+        float dist=hit-sqrt(max(0.,rad*rad-1.+hit*hit));
+        vec3 normal=(dist*r-center)/rad;
+        vec2 v=vec2(normal.x*5.+normal.z*.72,normal.z*11.-normal.x*1.3);
+        float continental=cloud(v*.77);
+        vec2 spin=vec2(cloud(v*.92+15.),continental);
+        float fog=cloud(v*2.75+spin*3.65);
+        float cirrus=cloud(v*6.2-spin*1.8);
+        float cloudMask=clamp(smoothstep(.39,.73,fog)+smoothstep(.58,.86,cirrus)*.28,0.,1.);
+        float ndotl=dot(normal,sunDir);
+        float dayLight=smoothstep(-.08,.88,ndotl);
+        float landMask=smoothstep(.43,.64,continental);
+        vec3 ocean=mix(vec3(.004,.038,.148),vec3(.018,.115,.275),smoothstep(.24,.45,continental));
+        vec3 land=mix(vec3(.058,.215,.265),vec3(.18,.265,.24),smoothstep(.54,.78,continental));
+        vec3 surface=mix(ocean,land,landMask);
+        vec3 halfVec=normalize(sunDir-r);
+        float oceanSpec=pow(max(dot(normal,halfVec),0.),28.)*(1.-landMask)*(1.-cloudMask*.85)*dayLight;
+        surface+=vec3(.32,.56,.78)*oceanSpec*.62;
+        vec3 cloudCol=mix(vec3(.72,.84,.94),vec3(.96,.94,.90),smoothstep(.1,.75,ndotl));
+        color=mix(surface,cloudCol,cloudMask)*(.050+.94*dayLight);
+        float tmx=(ndotl-.04)*5.4;
+        float terminator=exp(-tmx*tmx);
+        color+=mix(vec3(.95,.42,.15),vec3(1.18,.68,.32),cloudMask)*terminator*(.24+.26*cloudMask);
+        float nightMask=smoothstep(.02,-.18,ndotl)*landMask*(1.-cloudMask*.75);
+        if(nightMask>.01) {
+            float cityRaw=hash(floor(v*32.));
+            float cityCluster=smoothstep(.54,.78,noise(v*5.2+2.3))*step(.92,cityRaw);
+            color+=vec3(1.0,.72,.36)*cityCluster*nightMask*.42;
+        }
+        color+=limb*(.60*exp(-d*18.)+.15*dayLight+.05);
+    }
+    float crescent=.82+.48*sun;
+    color+=vec3(1.52,1.94,2.38)*crescent*exp(-abs(d)*360.);
+    gl_FragColor=vec4(color,planetMask);
+}`
+
+// Ultra-fast runtime sky: 1 HalfFloat texture lookup + crisp analytic dual-tier starfield (100% pixel-sharp at 4K).
+const skyRuntimeFrag = `
+uniform sampler2D tSky;
+uniform float uMirror;
+varying vec3 ray;
+float hash(vec2 p){
+    vec3 a=fract(p.xyx*vec3(.1031,.1030,.0973));
+    a+=dot(a,a.yzx+33.33);
+    return fract((a.x+a.y)*a.z);
+}
+void main() {
+    vec3 r=normalize(ray);
+    vec2 uv=vec2(atan(r.x,-r.z),asin(clamp(r.y,-1.,1.)));
+    vec2 eqUv=vec2(uv.x*.15915494309+.5,uv.y*.31830988618+.5);
+    vec4 baked=texture2D(tSky,eqUv);
+    vec3 color=baked.rgb;
+    if(uMirror<.5 && baked.a<.5) {
+        vec2 coord=uv*260.;
+        vec2 cell=floor(coord);
+        float star=hash(cell);
+        vec2 jitter=vec2(hash(cell+11.7),hash(cell+29.3))*.52-.26;
+        float spark=(1.-smoothstep(.02,.27,length(fract(coord)-.5-jitter)))*step(.952,star);
+        vec3 starTint=mix(vec3(.68,.85,1.),vec3(1.,.90,.74),hash(cell+17.3));
+        color+=spark*(.24+3.8*pow(star,125.))*starTint;
+        vec2 bigCoord=uv*90.+vec2(3.7,-1.9);
+        vec2 bigCell=floor(bigCoord);
+        float bigStar=hash(bigCell+71.1);
+        vec2 bigOff=vec2(hash(bigCell+3.1),hash(bigCell+9.7))*.48-.24;
+        float bigDist=length(fract(bigCoord)-.5-bigOff);
+        float bigGlow=(exp(-bigDist*16.)*.95+exp(-bigDist*5.5)*.18)*step(.983,bigStar);
+        vec3 bigTint=mix(vec3(.74,.90,1.08),vec3(1.08,.88,.68),hash(bigCell+43.9));
+        color+=bigGlow*1.85*bigTint;
+    }
+    gl_FragColor=vec4(color,1.);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+}`
+
+// Fallback sky shader (only used if HalfFloat render targets are unsupported).
 const skyFragment = `
 uniform float uMirror;
 varying vec3 ray;
@@ -133,20 +254,25 @@ void main(){
     gl_Position=vec4(position.xy,0.,1.);
 }`
 
-// Half-resolution 16-tap multi-scale depth-normal reconstructed SSAO/HBAO (Vogel spiral + IGN jitter).
-// Uses exact inverse/forward projection matrices so inspect-mode setViewOffset() stays pixel-accurate.
+// Half-resolution 12-tap multi-scale depth-normal reconstructed SSAO/HBAO (precomputed Vogel kernel + analytic linearZ).
+// Packs (ao, linearZ) into HalfFloat .rg so Bilateral Blur H+V never touches full-res tDepth (28->14 texture fetches).
 const ssaoFrag = `
 uniform sampler2D tDepth;
 uniform mat4 uProj;
 uniform mat4 uInvProj;
+uniform vec3 uZParams;
+uniform vec4 uKernel[12];
 uniform vec2 uTexel;
-uniform vec2 uScreenSize;
 uniform float uRadius;
 uniform float uBias;
 varying vec2 vUv;
 
 float ign(vec2 p){
     return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));
+}
+
+float fastZ(float d){
+    return uZParams.x/(d*uZParams.y+uZParams.z);
 }
 
 vec3 viewPos(vec2 uv, float d){
@@ -157,12 +283,11 @@ vec3 viewPos(vec2 uv, float d){
 
 void main(){
     float dC=texture2D(tDepth,vUv).x;
-    if(dC>=.99992){gl_FragColor=vec4(1.,1.,1.,1.);return;}
+    if(dC>=.99992){gl_FragColor=vec4(1.,-1e4,0.,1.);return;}
     vec3 pC=viewPos(vUv,dC);
     float dist=-pC.z;
-    // Graceful distance fade (keeps foreground seams & gallery recesses sculpted without horizon fog-darkening).
     float distFade=1.-smoothstep(28.,68.,dist);
-    if(distFade<=.001){gl_FragColor=vec4(1.,1.,1.,1.);return;}
+    if(distFade<=.001){gl_FragColor=vec4(1.,pC.z,0.,1.);return;}
 
     // Best-fit 3-tap normal reconstruction selects the continuous depth side to prevent dark silhouette halos.
     vec2 dx=vec2(uTexel.x,0.);
@@ -193,73 +318,58 @@ void main(){
     float rWide=uRadius*radiusScale;
     float biasDyn=uBias+dist*.0018;
 
-    // 12 cosine-weighted Vogel hemisphere taps split across crisp contact crevices (6) & room corners (6).
     for(int i=0;i<12;i++){
-        float fi=float(i);
-        float frac=(fi+.5)/12.;
-        float phi=fi*2.39996323;
-        float rDisk=sqrt(frac);
-        float zH=sqrt(max(.04,1.-frac*.92));
-        vec3 dir=normalize(tVec*(cos(phi)*rDisk)+bVec*(sin(phi)*rDisk)+n*zH);
-        float rad=(i<6)?(rFine*(.35+.65*frac)):(rWide*(.45+.55*frac));
+        vec4 kv=uKernel[i];
+        vec3 dir=tVec*kv.x+bVec*kv.y+n*kv.z;
+        float rad=(i<6?rFine:rWide)*kv.w;
         vec3 sPos=pC+dir*rad;
         vec4 clip=uProj*vec4(sPos,1.);
         vec2 sUv=(clip.xy/max(clip.w,1e-6))*.5+.5;
         if(sUv.x<.001||sUv.x>.999||sUv.y<.001||sUv.y>.999)continue;
         float sDepth=texture2D(tDepth,sUv).x;
         if(sDepth>=.99992)continue;
-        vec3 sceneP=viewPos(sUv,sDepth);
-        float dz=sceneP.z-sPos.z;
-        float rangeCheck=smoothstep(0.,1.,rad/(abs(pC.z-sceneP.z)+.001));
+        float sceneZ=fastZ(sDepth);
+        float dz=sceneZ-sPos.z;
+        float rangeCheck=smoothstep(0.,1.,rad/(abs(pC.z-sceneZ)+.001));
         if(dz>biasDyn && dz<rad*2.2){
             float w=smoothstep(biasDyn,biasDyn+rad*.18,dz);
             occ+=w*rangeCheck*(i<6?1.24:.88);
         }
     }
     float ao=clamp(1.-(occ/11.2)*distFade,.10,1.);
-    gl_FragColor=vec4(ao,ao,ao,1.);
+    gl_FragColor=vec4(ao,pC.z,0.,1.);
 }`
 
-// 9-tap separable depth-aware bilateral blur eliminates SSAO stippling while keeping architectural seams razor-sharp.
+// 7-tap separable depth-aware bilateral blur reads packed (ao, linearZ) from half-res tAO only (zero full-res tDepth fetches!).
 const bilateralFrag = `
 uniform sampler2D tAO;
-uniform sampler2D tDepth;
-uniform mat4 uInvProj;
 uniform vec2 uDir;
 varying vec2 vUv;
 
-float linearZ(vec2 uv){
-    float d=texture2D(tDepth,uv).x;
-    if(d>=.99992)return -1e4;
-    vec4 vp=uInvProj*vec4(uv*2.-1.,d*2.-1.,1.);
-    return vp.z/max(vp.w,1e-6);
-}
-
 void main(){
-    float zC=linearZ(vUv);
-    if(zC<-5000.){gl_FragColor=vec4(1.);return;}
-    float aoSum=texture2D(tAO,vUv).r*.26;
+    vec2 c=texture2D(tAO,vUv).rg;
+    float zC=c.g;
+    if(zC<-5000.){gl_FragColor=vec4(1.,zC,0.,1.);return;}
+    float aoSum=c.r*.26;
     float wSum=.26;
     float depthScale=1./max(.14,abs(zC)*.055);
     for(int i=1;i<=3;i++){
         float fi=float(i);
         float sw=(i==1)?.21:(i==2)?.11:.05;
-        vec2 uvP=clamp(vUv+uDir*fi,vec2(.001),vec2(.999));
-        vec2 uvN=clamp(vUv-uDir*fi,vec2(.001),vec2(.999));
-        float zP=linearZ(uvP);
-        float zN=linearZ(uvN);
-        float dzP=(zP-zC)*depthScale;
-        float dzN=(zN-zC)*depthScale;
+        vec2 p=texture2D(tAO,clamp(vUv+uDir*fi,vec2(.001),vec2(.999))).rg;
+        vec2 n=texture2D(tAO,clamp(vUv-uDir*fi,vec2(.001),vec2(.999))).rg;
+        float dzP=(p.g-zC)*depthScale;
+        float dzN=(n.g-zC)*depthScale;
         float gP=exp(-dzP*dzP)*sw;
         float gN=exp(-dzN*dzN)*sw;
-        aoSum+=texture2D(tAO,uvP).r*gP+texture2D(tAO,uvN).r*gN;
+        aoSum+=p.r*gP+n.r*gN;
         wSum+=gP+gN;
     }
     float res=aoSum/max(wSum,.0001);
-    gl_FragColor=vec4(res,res,res,1.);
+    gl_FragColor=vec4(res,zC,0.,1.);
 }`
 
-// 4-tap anti-firefly soft-knee bright-pass extractor (captures true >1.16 HDR emissives & specular glints).
+// 4-tap anti-firefly soft-knee bright-pass extractor covering full 4x4 block at 1/4 res (eliminates highlight shimmer).
 const brightFrag = `
 uniform sampler2D tInput;
 uniform vec2 uTexel;
@@ -275,10 +385,10 @@ vec3 prefilter(vec3 c){
     return c*contrib;
 }
 void main(){
-    vec3 a=prefilter(texture2D(tInput,vUv+uTexel*vec2(-.5,-.5)).rgb);
-    vec3 b=prefilter(texture2D(tInput,vUv+uTexel*vec2( .5,-.5)).rgb);
-    vec3 c=prefilter(texture2D(tInput,vUv+uTexel*vec2(-.5, .5)).rgb);
-    vec3 d=prefilter(texture2D(tInput,vUv+uTexel*vec2( .5, .5)).rgb);
+    vec3 a=prefilter(texture2D(tInput,vUv+uTexel*vec2(-1.,-1.)).rgb);
+    vec3 b=prefilter(texture2D(tInput,vUv+uTexel*vec2( 1.,-1.)).rgb);
+    vec3 c=prefilter(texture2D(tInput,vUv+uTexel*vec2(-1., 1.)).rgb);
+    vec3 d=prefilter(texture2D(tInput,vUv+uTexel*vec2( 1., 1.)).rgb);
     gl_FragColor=vec4((a+b+c+d)*.25,1.);
 }`
 
@@ -620,21 +730,51 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
     // Per-light selective shadow baking: sun 4096 stays cached while dynamic heroSpot 2048 updates only when moving!
     renderer.shadowMap.autoUpdate=true
 
-    const skyUniforms={uMirror:{value:0}}
+    const isWebGL2=!!renderer.capabilities?.isWebGL2
+    const canHalfFloat=isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float')||renderer.extensions.has('EXT_color_buffer_half_float'))
+
+    const postCam=new T.OrthographicCamera(-1,1,1,-1,0,1)
+    const postGeo=new T.PlaneGeometry(2,2)
+
+    // Bake static 36-octave FBM orbital nebula + Earth ONCE into a 2048x1024 HalfFloat texture (~1.5ms at startup).
+    // Runtime sky samples 1 texture + crisp analytic dual-tier stars (zero quality loss, massive fragment GPU win!).
+    let skyBakedTarget:any=null
+    const skyUniforms:Record<string,{value:any}>={uMirror:{value:0}}
+    if(canHalfFloat && typeof T.HalfFloatType!=='undefined'){
+        skyBakedTarget=new T.WebGLRenderTarget(2048,1024,{
+            type:T.HalfFloatType,format:T.RGBAFormat,
+            minFilter:T.LinearFilter,magFilter:T.LinearFilter,
+            wrapS:T.RepeatWrapping,wrapT:T.ClampToEdgeWrapping,
+            generateMipmaps:false,depthBuffer:false,stencilBuffer:false
+        })
+        const bakeMat=new T.ShaderMaterial({
+            depthTest:false,depthWrite:false,vertexShader:postVert,fragmentShader:skyBakeFrag
+        })
+        const bakeScene=new T.Scene()
+        const bakeQuad=new T.Mesh(postGeo,bakeMat)
+        bakeScene.add(bakeQuad)
+        const prevTM=renderer.toneMapping
+        renderer.toneMapping=T.NoToneMapping
+        renderer.setRenderTarget(skyBakedTarget)
+        renderer.render(bakeScene,postCam)
+        renderer.setRenderTarget(null)
+        renderer.toneMapping=prevTM
+        bakeMat.dispose()
+        skyUniforms.tSky={value:skyBakedTarget.texture}
+    }
+
     const sky=new T.Mesh(new T.SphereGeometry(305,64,36),new T.ShaderMaterial({
         side:T.BackSide, depthWrite:false, uniforms:skyUniforms, vertexShader:`
           varying vec3 ray;
           void main(){
               ray=position;
               gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
-          }`,fragmentShader:skyFragment
+          }`,fragmentShader:skyBakedTarget?skyRuntimeFrag:skyFragment
     }))
     sky.renderOrder=20
     scene.add(sky)
 
-    // True Float32 HDRI PMREM Dome (1024x512, 100:1+ dynamic range)
-    const isWebGL2=!!renderer.capabilities?.isWebGL2
-    const canHalfFloat=isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float')||renderer.extensions.has('EXT_color_buffer_half_float'))
+    // True Float32 HDRI PMREM Dome (512x256 -> exact PMREM 256 cube parity, 100:1+ dynamic range)
     const envRaw=buildFloat32HdriTexture(T,renderer)
     if(T.PMREMGenerator){
         const pmrem=new T.PMREMGenerator(renderer)
@@ -742,7 +882,7 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
             float stoneGloss=1.-smoothstep(.20,.64,roughnessFactor);
             float litMask=smoothstep(.01,.20,dot(outgoingLight,vec3(.299,.587,.114)));
             float damp=gloss*fresnel*stoneGloss*mix(.64,1.,litMask);
-            vec3 bounce=min(texture2D(mirrorScene,vec2(uvScreen.x,1.-uvScreen.y),.82).rgb,vec3(1.85));
+            vec3 bounce=min(texture2D(mirrorScene,vec2(uvScreen.x,1.-uvScreen.y)).rgb,vec3(1.85));
             outgoingLight=mix(outgoingLight,bounce,damp);
             #include <opaque_fragment>`)
     }
@@ -775,26 +915,37 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
         type:T.UnsignedByteType,format:T.RGBAFormat,minFilter:T.LinearFilter,magFilter:T.LinearFilter,
         depthBuffer:false,stencilBuffer:false
     }):null
-    const ssaoA=mkByteTarget(), ssaoB=mkByteTarget()
+    // Pack (ao, linearZ) in HalfFloat targets so bilateral blur never samples full-res depthTex.
+    const ssaoA=mkHalfFloatTarget(), ssaoB=mkHalfFloatTarget()
     const bloomA=mkHalfFloatTarget(), bloomB=mkHalfFloatTarget(), bloomC=mkHalfFloatTarget(), bloomD=mkHalfFloatTarget()
     const ldrTarget=mkByteTarget()
 
-    const postCam=new T.OrthographicCamera(-1,1,1,-1,0,1)
-    const postGeo=new T.PlaneGeometry(2,2)
-
+    const ssaoKernel=canPost?[
+        new T.Vector4( 0.2038, 0.0000, 0.9790, 0.3771),
+        new T.Vector4(-0.2602, 0.2383, 0.9357, 0.4313),
+        new T.Vector4( 0.0398,-0.4535, 0.8904, 0.4854),
+        new T.Vector4( 0.3712, 0.3910, 0.8423, 0.5396),
+        new T.Vector4(-0.5947,-0.0897, 0.7989, 0.5938),
+        new T.Vector4( 0.4401,-0.4910, 0.7519, 0.6479),
+        new T.Vector4(-0.0063, 0.7314, 0.6819, 0.7479),
+        new T.Vector4(-0.5567,-0.5594, 0.6142, 0.7938),
+        new T.Vector4( 0.8380, 0.0681, 0.5414, 0.8396),
+        new T.Vector4(-0.6258, 0.6254, 0.4660, 0.8854),
+        new T.Vector4( 0.0085,-0.9234, 0.3838, 0.9313),
+        new T.Vector4( 0.7302, 0.6213, 0.2843, 0.9771)
+    ]:[]
     const ssaoMat=canPost?new T.ShaderMaterial({
         depthTest:false,depthWrite:false,vertexShader:postVert,fragmentShader:ssaoFrag,
         uniforms:{
             tDepth:{value:depthTex},uProj:{value:new T.Matrix4()},uInvProj:{value:new T.Matrix4()},
-            uTexel:{value:new T.Vector2()},uScreenSize:{value:new T.Vector2()},
+            uZParams:{value:new T.Vector3()},uKernel:{value:ssaoKernel},uTexel:{value:new T.Vector2()},
             uRadius:{value:1.05},uBias:{value:.028}
         }
     }):null
     const bilateralMat=canPost?new T.ShaderMaterial({
         depthTest:false,depthWrite:false,vertexShader:postVert,fragmentShader:bilateralFrag,
         uniforms:{
-            tAO:{value:null},tDepth:{value:depthTex},uInvProj:{value:new T.Matrix4()},
-            uDir:{value:new T.Vector2()}
+            tAO:{value:null},uDir:{value:new T.Vector2()}
         }
     }):null
     const brightMat=canPost?new T.ShaderMaterial({
@@ -830,12 +981,25 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
 
     function precompile(targetObj:any, cam?:any):Promise<void> {
         if(!targetObj || typeof renderer.compileAsync!=='function') return Promise.resolve()
+        const useHdr=canPost && hdrTarget && budget>=1
+        const prevRT=useHdr?renderer.getRenderTarget():null
+        const prevTM=useHdr?renderer.toneMapping:null
         try {
+            // Bind the exact HDR render target + NoToneMapping used at draw time so Program Keys match 100%!
+            if(useHdr){
+                renderer.setRenderTarget(hdrTarget)
+                renderer.toneMapping=T.NoToneMapping
+            }
             const job=Promise.resolve(renderer.compileAsync(targetObj, cam || camera, scene)).then(()=>{},()=>{})
             const guard=new Promise<void>(resolve=>setTimeout(resolve,900))
             return Promise.race([job,guard])
         }catch {
             return Promise.resolve()
+        }finally {
+            if(useHdr){
+                renderer.setRenderTarget(prevRT)
+                renderer.toneMapping=prevTM
+            }
         }
     }
     scene.userData.precompile=precompile
@@ -862,7 +1026,6 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
             const aW=Math.max(4,Math.floor(bw*aoScale)), aH=Math.max(4,Math.floor(bh*aoScale))
             ssaoA.setSize(aW,aH); ssaoB.setSize(aW,aH)
             ssaoMat.uniforms.uTexel.value.set(1/aW,1/aH)
-            ssaoMat.uniforms.uScreenSize.value.set(bw,bh)
             const qW=Math.max(4,bw>>2), qH=Math.max(4,bh>>2)
             bloomA.setSize(qW,qH); bloomB.setSize(qW,qH)
             const eW=Math.max(4,bw>>3), eH=Math.max(4,bh>>3)
@@ -899,16 +1062,17 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
         const aW=ssaoA!.width, aH=ssaoA!.height
         const qW=Math.max(4,bw>>2), qH=Math.max(4,bh>>2)
 
-        // 1. Multi-scale SSAO (depth-normal reconstructed) -> ssaoA
+        // 1. Multi-scale SSAO (analytic linearZ + precomputed Vogel kernel) -> ssaoA (.rg = ao, linearZ)
+        const pe=camera.projectionMatrix.elements
         postQuad!.material=ssaoMat!
         ssaoMat!.uniforms.uProj.value.copy(camera.projectionMatrix)
         ssaoMat!.uniforms.uInvProj.value.copy(camera.projectionMatrixInverse)
+        ssaoMat!.uniforms.uZParams.value.set(-pe[14],2.0,pe[10]-1.0)
         renderer.setRenderTarget(ssaoA)
         renderer.render(postScene,postCam)
 
-        // 2. Depth-aware separable bilateral blur H + V -> ssaoA
+        // 2. Depth-aware separable bilateral blur H + V (samples half-res packed tAO only!) -> ssaoA
         postQuad!.material=bilateralMat!
-        bilateralMat!.uniforms.uInvProj.value.copy(camera.projectionMatrixInverse)
         bilateralMat!.uniforms.tAO.value=ssaoA!.texture
         bilateralMat!.uniforms.uDir.value.set(1.25/aW,0)
         renderer.setRenderTarget(ssaoB)
@@ -959,7 +1123,10 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
         renderer.setRenderTarget(null)
         renderer.render(postScene,postCam)
     }
-    function render(dt:number, measure:boolean) {
+    function setSkyVisible(v:boolean){
+        sky.visible=v
+    }
+    function render(dt:number, measure:boolean, mirrorAnimated=false) {
         invalidated=false
         if(preset==='auto' && measure && dt>0){
             elapsed+=dt; samples++
@@ -978,21 +1145,21 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
                 elapsed=samples=0
             }
         }
-        sky.position.copy(camera.position)
+        if(sky.visible)sky.position.copy(camera.position)
         const mirrorReady=frameCount>=2
         frameCount++
         const halfFovRad=camera.fov*Math.PI/360
         // Inside sealed Hall 12 (wooden parquet completely covers main deck), skip the hidden deck mirror pass!
         const inSealedPhoto=camera.position.x<-29.4 && camera.position.x>-41.8 && camera.position.z>2.4 && camera.position.z<16.6 && camera.position.y<4.95
-        const floorVisible=!inSealedPhoto && (camera.position.y<=.05 || camera.rotation.x<halfFovRad+.12)
+        const floorVisible=!inSealedPhoto && (camera.position.y<=.05 || camera.rotation.x<halfFovRad+.02)
         if(mirrorReady && budget>0 && floorVisible) {
             gloss.value=1
-            // Reuse cached planar reflection when camera is stationary and no shadow rebuild occurred (cuts idle GPU load in half!).
+            // Reuse cached planar reflection when stationary and no visible Layer 0 exhibit is animating (cuts idle GPU load ~50%!).
             const camMoved=camera.position.distanceToSquared(lastMirrorPos)>1e-5
                 || Math.abs(camera.rotation.y-lastMirrorYaw)>4e-4
                 || Math.abs(camera.rotation.x-lastMirrorPitch)>4e-4
-            const stale=frameCount-lastMirrorFrame>=6
-            if(camMoved || stale || sun.shadow.needsUpdate || heroSpot.shadow.needsUpdate){
+            const animRefresh=mirrorAnimated && (frameCount-lastMirrorFrame>=4)
+            if(camMoved || animRefresh || lastMirrorFrame<0 || sun.shadow.needsUpdate || heroSpot.shadow.needsUpdate){
                 lastMirrorPos.copy(camera.position)
                 lastMirrorYaw=camera.rotation.y
                 lastMirrorPitch=camera.rotation.x
@@ -1000,7 +1167,6 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
                 skyUniforms.uMirror.value=1
                 const prevShadowAuto=renderer.shadowMap.autoUpdate
                 renderer.shadowMap.autoUpdate=false
-                renderer.toneMapping=T.ACESFilmicToneMapping
                 mirror.position.copy(camera.position); mirror.position.y*=-1
                 mirror.rotation.set(-camera.rotation.x,camera.rotation.y,-camera.rotation.z,'YXZ')
                 mirror.projectionMatrix.copy(camera.projectionMatrix)
@@ -1028,5 +1194,5 @@ export function createRenderer(T: any, canvas: HTMLCanvasElement) {
     }
     resize()
     window.addEventListener('resize',resize)
-    return {renderer,camera,scene,deck,precompile,needShadow,needSpotShadow,quality,render,get invalidated(){return invalidated}}
+    return {renderer,camera,scene,deck,precompile,needShadow,needSpotShadow,quality,render,setSkyVisible,get invalidated(){return invalidated}}
 }

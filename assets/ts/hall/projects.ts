@@ -5,9 +5,10 @@ import { stations } from './plan'
 import type { Room } from './architecture'
 
 type Panel = { paint: (fn: (c: CanvasRenderingContext2D, w: number, h: number) => void) => void }
-type Activity = { toggle: () => void; tick?: (dt: number) => void; label: () => string }
+type Activity = { toggle: () => void; tick?: (dt: number) => void; label: () => string; isActive?: () => boolean }
 
 const MONUMENT_IDS = ['news', 'tracking', 'paper', 'ledger', 'photo', 'essay', 'homepage'] as const
+const ALL_PROJECT_IDS = ['mytime', ...MONUMENT_IDS] as const
 const PLINTH_Y: Record<string, number> = {
     mytime: .26,
     news: .26,
@@ -55,7 +56,17 @@ function roundedShape(T: any, hw: number, hh: number, r: number) {
     return s
 }
 
-function bevelBoxGeo(T: any, w: number, h: number, d: number, r: number, bevel: number, segs = 2) {
+const geoCaches = new WeakMap<any, { box: Map<string, any>; slab: Map<string, any>; lathe: Map<string, any> }>()
+function getGeoCache(T: any) {
+    let c = geoCaches.get(T)
+    if (!c) {
+        c = { box: new Map(), slab: new Map(), lathe: new Map() }
+        geoCaches.set(T, c)
+    }
+    return c
+}
+
+function buildBevelBoxGeo(T: any, w: number, h: number, d: number, r: number, bevel: number, segs = 2) {
     const bs = Math.min(bevel, w * .22, h * .22)
     const bt = Math.min(bevel, d * .36)
     const hw = Math.max(.004, w * .5 - bs)
@@ -70,16 +81,40 @@ function bevelBoxGeo(T: any, w: number, h: number, d: number, r: number, bevel: 
     return geo
 }
 
-function bevelSlabGeo(T: any, w: number, h: number, d: number, r: number, bevel: number, segs = 2) {
-    const geo = bevelBoxGeo(T, w, d, h, r, bevel, segs)
-    geo.rotateX(-Math.PI / 2)
+function bevelBoxGeo(T: any, w: number, h: number, d: number, r: number, bevel: number, segs = 2) {
+    const cache = getGeoCache(T).box
+    const key = `${w.toFixed(4)}_${h.toFixed(4)}_${d.toFixed(4)}_${r.toFixed(4)}_${bevel.toFixed(4)}_${segs}`
+    let geo = cache.get(key)
+    if (!geo) {
+        geo = buildBevelBoxGeo(T, w, h, d, r, bevel, segs)
+        cache.set(key, geo)
+    }
     return geo
 }
 
-function latheGeo(T: any, profile: [number, number][], segs = 48) {
-    const pts = profile.map(([r, y]) => new T.Vector2(r, y))
-    const geo = new T.LatheGeometry(pts, segs)
-    geo.computeVertexNormals()
+function bevelSlabGeo(T: any, w: number, h: number, d: number, r: number, bevel: number, segs = 2) {
+    const cache = getGeoCache(T).slab
+    const key = `${w.toFixed(4)}_${h.toFixed(4)}_${d.toFixed(4)}_${r.toFixed(4)}_${bevel.toFixed(4)}_${segs}`
+    let geo = cache.get(key)
+    if (!geo) {
+        geo = buildBevelBoxGeo(T, w, d, h, r, bevel, segs)
+        geo.rotateX(-Math.PI / 2)
+        cache.set(key, geo)
+    }
+    return geo
+}
+
+function latheGeo(T: any, profile: [number, number][], segs = 48, rotX = 0) {
+    const cache = getGeoCache(T).lathe
+    const key = profile.map(([r, y]) => `${r.toFixed(4)},${y.toFixed(4)}`).join(';') + `|${segs}|${rotX.toFixed(4)}`
+    let geo = cache.get(key)
+    if (!geo) {
+        const pts = profile.map(([r, y]) => new T.Vector2(r, y))
+        geo = new T.LatheGeometry(pts, segs)
+        if (rotX) geo.rotateX(rotX)
+        geo.computeVertexNormals()
+        cache.set(key, geo)
+    }
     return geo
 }
 
@@ -90,8 +125,12 @@ export function projectWing(
     rooms: Room[],
     loader?: any,
     base?: URL,
-    needShadow?: () => void
+    _needShadow?: () => void,
+    needSpotShadow?: () => void
 ) {
+    const builders = new Map<string, () => Activity>()
+    const built = new Set<string>()
+    const realActivities: Record<string, Activity> = {}
     const activities: Record<string, Activity> = {}
     const exhibits: Record<string, any> = {}
     const boxGeometry = new T.BoxGeometry()
@@ -99,11 +138,15 @@ export function projectWing(
     const bevelDisc = new T.CylinderGeometry(.93, 1, 1, 48)
     const plane = new T.PlaneGeometry()
     const sphere = new T.SphereGeometry(1, 24, 16)
-    const aoMat = new T.MeshBasicMaterial({
+    const torusCache = new Map<string, any>()
+    const circleCache = new Map<string, any>()
+    let aoMat: any = null
+    const getAoMat = () => aoMat || (aoMat = new T.MeshBasicMaterial({
         map: getProjectAoMap(T), transparent: true, depthWrite: false, toneMapped: true
-    })
+    }))
+    const triggerSpotShadow = () => (needSpotShadow ?? scene.userData?.hallLights?.needSpotShadow)?.()
 
-    // Luxury ArchViz MeshPhysicalMaterial + MeshBasicMaterial palette (ZERO PointLight, ZERO pink!)
+    // Luxury ArchViz PBR palette (clearcoat reserved for bright chrome/brass/silver/glass; dark & matte use fast MeshStandardMaterial)
     const PhysMat = T.MeshPhysicalMaterial || T.MeshStandardMaterial
     const mat = (color: string, roughness: number, metalness: number, clearcoat = 0, clearcoatRoughness = .14, envMapIntensity = 1.38) =>
         clearcoat > 0 && PhysMat === T.MeshPhysicalMaterial
@@ -115,19 +158,19 @@ export function projectWing(
         return new T.MeshBasicMaterial({ color: c, toneMapped: true })
     }
 
-    const pearlTi = mat('#4e5b6e', .28, .76, .42, .18, 1.36)
-    const gunmetal = mat('#273040', .26, .84, .34, .20, 1.32)
-    const dark = mat('#18202c', .34, .70, .24, .24, 1.18)
-    const silver = mat('#cbd6e4', .18, .92, .48, .12, 1.48)
-    const leicaSilver = mat('#d6dfe9', .17, .94, .52, .11, 1.52)
+    const pearlTi = mat('#4e5b6e', .26, .78, 0, .18, 1.38)
+    const gunmetal = mat('#273040', .24, .84, 0, .20, 1.34)
+    const dark = mat('#18202c', .34, .70, 0, .24, 1.18)
+    const silver = mat('#d0dae6', .17, .93, .50, .11, 1.50)
+    const leicaSilver = silver
     const chrome = mat('#ebf2fa', .10, .98, .72, .06, 1.72)
-    const gold = mat('#eec784', .15, .96, .62, .10, 1.62)
-    const brass = mat('#e8c17e', .16, .95, .58, .10, 1.58)
-    const walnut = mat('#7e5638', .36, .05, .48, .20, 1.22)
-    const deepWalnut = mat('#4c3220', .34, .06, .52, .18, 1.26)
-    const basalt = mat('#1b232e', .56, .16, .28, .28, 1.12)
-    const alcoveDark = mat('#1a2230', .40, .58, .24, .26, 1.10)
-    const alcoveWalnut = mat('#825c3e', .40, .06, .42, .22, 1.18)
+    const brass = mat('#ecc582', .15, .96, .60, .10, 1.60)
+    const gold = brass
+    const walnut = mat('#7e5638', .34, .05, 0, .20, 1.24)
+    const deepWalnut = mat('#4c3220', .32, .06, 0, .18, 1.26)
+    const basalt = mat('#1b232e', .56, .16, 0, .28, 1.12)
+    const alcoveDark = mat('#1a2230', .40, .58, 0, .26, 1.10)
+    const alcoveWalnut = walnut
 
     const matteGlass = new PhysMat({
         color: '#d4ecff', roughness: .05, metalness: .16,
@@ -177,8 +220,24 @@ export function projectWing(
         o.rotation.x = half
         return o
     }
-    const ring = (p: any, m: any, x: number, y: number, z: number, r: number, t: number, segs = 72) =>
-        mesh(p, new T.TorusGeometry(r, t, 12, segs), m, x, y, z)
+    const ring = (p: any, m: any, x: number, y: number, z: number, r: number, t: number, segs = 72) => {
+        const key = `${r.toFixed(4)}_${t.toFixed(4)}_${segs}`
+        let geo = torusCache.get(key)
+        if (!geo) {
+            geo = new T.TorusGeometry(r, t, 12, segs)
+            torusCache.set(key, geo)
+        }
+        return mesh(p, geo, m, x, y, z)
+    }
+    const circleGeo = (radius: number, segs = 48) => {
+        const key = `${radius.toFixed(4)}_${segs}`
+        let geo = circleCache.get(key)
+        if (!geo) {
+            geo = new T.CircleGeometry(radius, segs)
+            circleCache.set(key, geo)
+        }
+        return geo
+    }
     const orb = (p: any, m: any, x: number, y: number, z: number, r: number) =>
         mesh(p, sphere, m, x, y, z, r, r, r)
 
@@ -195,25 +254,6 @@ export function projectWing(
                 c.save()
                 c.clearRect(0, 0, c.canvas.width, c.canvas.height)
                 fn(c, c.canvas.width, c.canvas.height)
-                c.restore()
-                map.needsUpdate = true
-            }
-        }
-    }
-
-    function circleScreen(p: any, x: number, y: number, z: number, radius: number, res = 1024): Panel {
-        const map = canvasMap(T, res, res, () => { })
-        const c = map.image.getContext('2d')!
-        const matCirc = new T.MeshBasicMaterial({ map, toneMapped: true })
-        const o = new T.Mesh(new T.CircleGeometry(radius, 72), matCirc)
-        o.position.set(x, y, z)
-        o.userData.dynamic = true
-        p.add(o)
-        return {
-            paint(fn) {
-                c.save()
-                c.clearRect(0, 0, res, res)
-                fn(c, res, res)
                 c.restore()
                 map.needsUpdate = true
             }
@@ -241,12 +281,13 @@ export function projectWing(
 
     // Grounded contact AO helper (anchors Blender GLB sculptures cleanly onto plinth & deck)
     function addGroundAo(p: any, plinthRadius: number, deckRadius: number, plinthY = .26) {
-        const inner = new T.Mesh(new T.CircleGeometry(plinthRadius, 48), aoMat)
+        const matAo = getAoMat()
+        const inner = new T.Mesh(circleGeo(plinthRadius, 48), matAo)
         inner.rotation.x = -half
         inner.position.y = .006
         inner.renderOrder = 1
         p.add(inner)
-        const outer = new T.Mesh(new T.CircleGeometry(deckRadius, 48), aoMat)
+        const outer = new T.Mesh(circleGeo(deckRadius, 48), matAo)
         outer.rotation.x = -half
         outer.position.y = -plinthY + .008
         outer.renderOrder = 1
@@ -268,11 +309,11 @@ export function projectWing(
         const holder = group(p, x, y, z)
         // Slim stepped foot anchored cleanly down to y = 0 on the plinth deck
         const footH = Math.max(.08, y - .06)
-        mesh(holder, bevelBoxGeo(T, Math.min(.22, w * .22), footH, .12, .025, .009, 2), dark, 0, -y + footH * .5, -.05, 1, 1, 1, true)
+        mesh(holder, bevelBoxGeo(T, Math.min(.22, w * .22), footH, .12, .025, .009, 2), dark, 0, -y + footH * .5, -.05, 1, 1, 1, false)
         mesh(holder, bevelSlabGeo(T, Math.min(.38, w * .38), .036, .22, .04, .008, 2), frameMat, 0, -y + .018, -.05)
         const tilt = group(holder, 0, 0, 0)
         tilt.rotation.x = -.34
-        mesh(tilt, bevelBoxGeo(T, w + .11, h + .09, .048, .036, .012, 2), leicaSilver, 0, 0, -.008, 1, 1, 1, true)
+        mesh(tilt, bevelBoxGeo(T, w + .11, h + .09, .048, .036, .012, 2), leicaSilver, 0, 0, -.008, 1, 1, 1, false)
         mesh(tilt, bevelBoxGeo(T, w + .06, h + .05, .072, .030, .010, 2), frameMat, 0, 0, 0)
         box(tilt, trimMat, 0, (h + .09) * .5, .024, w * .84, .012, .014)
         return screen(tilt, 0, 0, .042, w, h, res, true)
@@ -282,6 +323,7 @@ export function projectWing(
     // Never competes with the main opening exhibit on first paint; loads immediately on approach, jump, or idle warm-up.
     type PropJob = { load: (priority?: 'high' | 'low') => Promise<void>; started: boolean; done: boolean }
     const propJobs = new Map<string, PropJob>()
+    const prefetchedProps = new Set<string>()
 
     function mountProp(id: string, parent: any, onReady?: (model: any) => void, scale = 1) {
         if (!loader || !base) return
@@ -293,6 +335,7 @@ export function projectWing(
                 if (job.done) return Promise.resolve()
                 if (pending) return pending
                 job.started = true
+                prefetchedProps.add(id)
                 const url = file(base, 'models/hall/props/exhibit-' + id + '.glb')
                 pending = fetchCachedBuffer(url, { priority })
                     .then(buf => loader.parseAsync(buf, ''))
@@ -308,9 +351,10 @@ export function projectWing(
                         model.traverse((m: any) => {
                             if (!m.isMesh) return
                             m.userData.exhibitId = id
-                            m.castShadow = true
-                            m.receiveShadow = true
                             const mats = Array.isArray(m.material) ? m.material : [m.material]
+                            const isTranslucentGlass = mats.length > 0 && mats.every((mt: any) => mt && mt.transparent && mt.opacity < .5)
+                            m.castShadow = !isTranslucentGlass
+                            m.receiveShadow = true
                             for (const mt of mats) {
                                 if (!mt) continue
                                 mt.envMapIntensity = Math.max(mt.envMapIntensity || 1, 1.44)
@@ -325,7 +369,20 @@ export function projectWing(
                         parent.add(model)
                         onReady?.(model)
                         job.done = true
-                        needShadow?.()
+                        const exhibitRoot = exhibits[id] || parent
+                        if (exhibitRoot !== parent) {
+                            // Bump exhibitRoot.children.length so world.ts raycast Box3 broadphase refreshes for nested GLB props (e.g. photo cameraPivot).
+                            const marker = new T.Object3D()
+                            marker.visible = false
+                            exhibitRoot.add(marker)
+                        }
+                        if (exhibitRoot.visible && parent.visible) {
+                            model.userData.needsShadowBake = false
+                            triggerSpotShadow()
+                        } else {
+                            model.userData.needsShadowBake = true
+                            exhibitRoot.userData.needsShadowBake = true
+                        }
                     })
                     .catch((err: unknown) => {
                         job.started = false
@@ -340,7 +397,17 @@ export function projectWing(
         propJobs.set(id, job)
     }
 
+    function ensureBuilt(id: string): boolean {
+        if (built.has(id)) return true
+        const build = builders.get(id)
+        if (!build) return false
+        built.add(id)
+        realActivities[id] = build()
+        return true
+    }
+
     function ensureProp(id: string, priority: 'high' | 'low' = 'high') {
+        if (builders.has(id)) ensureBuilt(id)
         const job = propJobs.get(id)
         return job ? job.load(priority) : Promise.resolve()
     }
@@ -348,8 +415,16 @@ export function projectWing(
     function preloadNextProp(): Promise<boolean> {
         for (const id of MONUMENT_IDS) {
             const job = propJobs.get(id)
-            if (job && !job.started && !job.done) {
-                return job.load('low').then(() => true)
+            if (job) {
+                if (!job.started && !job.done) {
+                    return job.load('low').then(() => true)
+                }
+                continue
+            }
+            if (!prefetchedProps.has(id) && loader && base) {
+                prefetchedProps.add(id)
+                const url = file(base, 'models/hall/props/exhibit-' + id + '.glb')
+                return fetchCachedBuffer(url, { priority: 'low' }).then(() => true, () => true)
             }
         }
         return Promise.resolve(false)
@@ -360,17 +435,32 @@ export function projectWing(
         const room = rooms.find(r => r.id === id)
         if (!s || !room) return
         const py = PLINTH_Y[id] ?? .26
-        const parent = group(scene, s.x, py, s.z)
-        parent.userData.exhibitId = id
-        parent.visible = false
-        exhibits[id] = parent
-        if (id === 'mytime') {
-            parent.rotation.y = .41
-        } else if (s.arrival) {
-            // Exact alignment with plan.ts arrival direction: 0 (+Z south) or Math.PI (-Z north)
-            parent.rotation.y = Math.atan2(s.arrival[0] - s.x, s.arrival[1] - s.z)
+        builders.set(id, () => {
+            const parent = group(scene, s.x, py, s.z)
+            parent.userData.exhibitId = id
+            parent.visible = false
+            exhibits[id] = parent
+            if (id === 'mytime') {
+                parent.rotation.y = .41
+            } else if (s.arrival) {
+                // Exact alignment with plan.ts arrival direction: 0 (+Z south) or Math.PI (-Z north)
+                parent.rotation.y = Math.atan2(s.arrival[0] - s.x, s.arrival[1] - s.z)
+            }
+            const act = fn(parent, mutedAccent(room.accent), room.accent)
+            batch(parent)
+            return act
+        })
+        activities[id] = {
+            label: () => realActivities[id] ? realActivities[id].label() : room.action,
+            toggle() {
+                ensureBuilt(id)
+                realActivities[id]?.toggle()
+            },
+            tick(dt: number) {
+                realActivities[id]?.tick?.(dt)
+            },
+            isActive: () => !!realActivities[id]?.isActive?.()
         }
-        activities[id] = fn(parent, mutedAccent(room.accent), room.accent)
     }
 
     function switcher(id: string, active: string, draw: (u: number) => void, seconds = .95, onIdle?: (dt: number, u: number) => void): Activity {
@@ -379,6 +469,7 @@ export function projectWing(
         return {
             label: () => on ? active : (rooms.find(r => r.id === id)?.action || ''),
             toggle() { on = !on; if (reduced) { pos = Number(on); draw(pos) } },
+            isActive: () => pos !== Number(on) || (!!onIdle && !reduced),
             tick(dt) {
                 if (pos !== Number(on)) {
                     pos = clamp(pos + (on ? dt : -dt) / seconds)
@@ -392,6 +483,7 @@ export function projectWing(
     // =========================================================================
     // 07 MYTIME · 专注工作台（保持旗舰级天文钟雕塑 + 湖畔天文台壁龛）
     // =========================================================================
+    let mytimeAlcove: any = null
     function buildMytimeAlcove() {
         const alcove = group(scene, 0, 0, 0)
 
@@ -487,10 +579,11 @@ export function projectWing(
             }
         }
         batch(alcove)
+        return alcove
     }
-    buildMytimeAlcove()
 
     setup('mytime', (p, light, color) => {
+        if (!mytimeAlcove) mytimeAlcove = buildMytimeAlcove()
         addGroundAo(p, 1.62, 2.48, PLINTH_Y.mytime)
         const myBaseGeo = latheGeo(T, [
             [1.36, 0], [1.36, .035], [1.28, .12], [1.22, .14], [1.22, .21],
@@ -525,8 +618,7 @@ export function projectWing(
         const core = group(p, 0, 1.74, 0)
         const caseGeo = latheGeo(T, [
             [1.26, -.22], [1.34, -.17], [1.34, .17], [1.26, .22]
-        ], 64)
-        caseGeo.rotateX(half)
+        ], 64, half)
         mesh(core, caseGeo, gunmetal, 0, 0, 0, 1, 1, 1, true)
         ring(core, brass, 0, 0, 0, 1.358, .064)
 
@@ -537,14 +629,32 @@ export function projectWing(
             transparent: true, opacity: .14, envMapIntensity: 2.15, depthWrite: false
         })
 
-        const displays: Panel[] = [], arms: any[] = []
+        // Single shared 1024x1024 CanvasTexture + CircleGeometry for both front & back clock faces
+        const sharedDialMap = canvasMap(T, 1024, 1024, () => { })
+        const sharedDialCtx = sharedDialMap.image.getContext('2d')!
+        const sharedDialMat = new T.MeshBasicMaterial({ map: sharedDialMap, toneMapped: true })
+        const sharedDialGeo = circleGeo(1.235, 72)
+        const dialDisplay: Panel = {
+            paint(fn) {
+                sharedDialCtx.save()
+                sharedDialCtx.clearRect(0, 0, 1024, 1024)
+                fn(sharedDialCtx, 1024, 1024)
+                sharedDialCtx.restore()
+                sharedDialMap.needsUpdate = true
+            }
+        }
+
+        const arms: any[] = []
         for (const side of [-1, 1]) {
             const face = group(core)
             face.rotation.y = side > 0 ? 0 : Math.PI
             dial(face, alcoveDark, 0, 0, .212, 1.29, .062)
             ring(face, leicaSilver, 0, 0, .272, 1.272, .062)
             ring(face, brass, 0, 0, .258, 1.225, .014)
-            displays.push(circleScreen(face, 0, 0, .252, 1.235, 1024))
+            const dialFace = new T.Mesh(sharedDialGeo, sharedDialMat)
+            dialFace.position.set(0, 0, .252)
+            dialFace.userData.dynamic = true
+            face.add(dialFace)
             for (let i = 0; i < 60; i++) {
                 const a = i * turn / 60
                 const major = i % 5 === 0
@@ -591,8 +701,7 @@ export function projectWing(
             const stamp = stage + clock + (stage === 'running' ? Math.floor(progress * 60) : '')
             if (previous === stamp) return
             previous = stamp
-            for (const display of displays) {
-                display.paint((c, w, h) => {
+            dialDisplay.paint((c, w, h) => {
                     const cx = w * .5, cy = h * .5, R = w * .5
                     const bg = c.createRadialGradient(cx, cy * .94, R * .06, cx, cy, R)
                     bg.addColorStop(0, '#101826')
@@ -645,12 +754,12 @@ export function projectWing(
                         w * .62
                     )
                 })
-            }
         }
         draw()
         return {
             label: () => stage === 'running' ? '结束本轮' : stage === 'landed' ? '再试一次' : '试一次五分钟破冰',
             toggle() { elapsed = stage === 'running' ? 15 : 0; stage = elapsed ? 'landed' : 'running'; draw() },
+            isActive: () => stage === 'running',
             tick(dt) { if (stage === 'running') { elapsed = Math.min(15, elapsed + dt); if (elapsed >= 15) stage = 'landed'; draw() } }
         }
     })
@@ -839,6 +948,7 @@ export function projectWing(
         return {
             label: () => on ? '固定取景框' : '开启平滑跟随',
             toggle() { on = !on; paintHud() },
+            isActive: () => on || !reduced,
             tick(dt) {
                 if (on || !reduced) t += dt * 1.45
                 const sx = .58 * Math.cos(t)
@@ -954,7 +1064,7 @@ export function projectWing(
             mesh(g, bevelBoxGeo(T, .055, .92, .065, .012, .006, 2), dark, 0, -.46, -.04)
             mesh(g, bevelSlabGeo(T, .28, .034, .22, .04, .008, 2), gunmetal, 0, -.90, -.04)
             const card = group(g)
-            mesh(card, bevelBoxGeo(T, .66, 1.12, .042, .036, .010, 2), leicaSilver, 0, 0, -.006, 1, 1, 1, true)
+            mesh(card, bevelBoxGeo(T, .66, 1.12, .042, .036, .010, 2), leicaSilver, 0, 0, -.006, 1, 1, 1, false)
             mesh(card, bevelBoxGeo(T, .62, 1.06, .060, .030, .008, 2), gunmetal, 0, 0, 0)
             box(card, brass, 0, .565, .022, .52, .012, .012)
             const scr = screen(card, 0, 0, .036, .56, .98, 512, true)
@@ -1149,105 +1259,33 @@ export function projectWing(
     // Blender 精工主体：exhibit-photo.glb（整体微缩至 0.86，顶高 2.02m 绝不遮挡北墙主画！）
     // 实时动态交互层：博物馆胡桃木暖金实拍显影画架 + 左侧胶片导览签 + 机身背面同步回放屏
     // =========================================================================
-    let easelLive: Panel, infoCard: Panel, rearLcd: Panel | null = null, hasPicture = false
-    setup('photo', (p) => {
-        addGroundAo(p, 1.24, 2.20, PLINTH_Y.photo)
+    let easelLive: Panel | null = null, infoCard: Panel | null = null, rearLcd: Panel | null = null
+    let hasPicture = false, pendingPhoto: HTMLCanvasElement | null = null
 
-        // 加载复古相机雕塑（缩放 0.86，降低约 33cm 彻底让出北墙主画视野；rearLcd 作为子物体自动按比例贴合！）
-        const cameraPivot = group(p, 0, 0, 0)
-        mountProp('photo', cameraPivot, model => {
-            const backHolder = group(model, .10, 1.54, -.282)
-            backHolder.rotation.y = Math.PI
-            rearLcd = screen(backHolder, 0, 0, 0, .84, .52, 768, true)
-            rearLcd.paint((c, w, h) => {
-                c.fillStyle = '#121926'; c.fillRect(0, 0, w, h)
-                c.strokeStyle = 'rgba(216,184,132,0.55)'; c.lineWidth = 4
-                c.strokeRect(14, 14, w - 28, h - 28)
-                text(c, '12  /  ACG GALLERY', w * .5, h * .34, h * .11, '#dfc292', w * .84)
-                text(c, '等待第一张展馆实拍', w * .5, h * .56, h * .14, '#eef4fc', w * .84)
-                text(c, 'OPEN VIEWFINDER TO CAPTURE', w * .5, h * .78, h * .08, '#7cd8ff', w * .84)
-            })
-        }, .86)
-
-        // 博物馆级矮巧胡桃木暖金展示画架工厂（总高 ~0.94m，通透轻盈不挡北墙 12 幅画）
-        function makeGalleryEasel(sx: number, sz: number, yaw: number, w: number, h: number, res: number): Panel {
-            const st = group(p, sx, 0, sz)
-            st.rotation.y = yaw
-            mesh(st, bevelSlabGeo(T, w + .14, .044, .26, .04, .009, 2), deepWalnut, 0, .022, -.04, 1, 1, 1, true)
-            mesh(st, bevelBoxGeo(T, .048, .48, .048, .012, .006, 2), dark, 0, .26, -.06)
-            box(st, brass, 0, .26, -.034, .014, .44, .012)
-            const board = group(st, 0, .60, .02)
-            board.rotation.x = -.22
-            mesh(board, bevelBoxGeo(T, w + .12, h + .14, .042, .026, .009, 2), deepWalnut, 0, 0, -.016, 1, 1, 1, true)
-            mesh(board, bevelBoxGeo(T, w + .06, h + .08, .048, .018, .007, 2), brass, 0, 0, -.008)
-            box(board, warmWhite, 0, (h + .14) * .5 + .018, .024, w * .68, .012, .014)
-            return screen(board, 0, 0, .020, w, h, res, true)
-        }
-
-        // 右侧前方：实拍照片实时显影画架（100% 绑定 picture(image)）
-        easelLive = makeGalleryEasel(1.16, .62, -.42, .68, .54, 1024)
-        easelLive.paint((c, w, h) => {
-            const g = c.createLinearGradient(0, 0, 0, h)
-            g.addColorStop(0, '#182235'); g.addColorStop(1, '#101724')
-            c.fillStyle = g; c.fillRect(0, 0, w, h)
-            c.strokeStyle = 'rgba(216,184,132,0.58)'; c.lineWidth = 4
-            c.strokeRect(20, 20, w - 40, h - 40)
-            c.strokeStyle = 'rgba(124,216,255,0.34)'; c.lineWidth = 2
-            c.strokeRect(42, 42, w - 84, h - 84)
-            text(c, 'LIVE GALLERY PRINT', w * .5, h * .28, h * .09, '#dfc292', w * .80)
-            text(c, '实拍显影画框', w * .5, h * .52, h * .15, '#f2f6fc', w * .80)
-            text(c, '打开取景器拍下展馆瞬间 · 实时装裱上墙', w * .5, h * .74, h * .072, '#7cd8ff', w * .84)
-        })
-
-        // 左侧前方：暮夜靛蓝暖金展馆摄影参数与三套画展切换提示签
-        infoCard = makeGalleryEasel(-1.16, .62, .42, .64, .50, 512)
-        infoCard.paint((c, w, h) => {
-            const g = c.createLinearGradient(0, 0, 0, h)
-            g.addColorStop(0, '#182235'); g.addColorStop(1, '#101724')
-            c.fillStyle = g; c.fillRect(0, 0, w, h)
-            c.strokeStyle = 'rgba(216,184,132,0.52)'; c.lineWidth = 3
-            c.strokeRect(16, 16, w - 32, h - 32)
-            text(c, '12  ·  ACG GALLERY', w * .5, h * .18, h * .10, '#dfc292', w * .84)
-            text(c, '时光相册 · 次元美术馆', w * .5, h * .38, h * .12, '#f2f6fc', w * .84)
-            c.fillStyle = 'rgba(124,216,255,0.12)'; c.fillRect(w * .10, h * .52, w * .80, h * .14)
-            text(c, '50mm f/1.4  ·  MULTI-COATED', w * .5, h * .59, h * .082, '#7cd8ff', w * .82)
-            text(c, '按 V 键或点击按钮切换三套主题画展', w * .5, h * .80, h * .078, '#d6b482', w * .86)
-        })
-
-        return {
-            label: () => '打开取景器',
-            toggle() { },
-            tick(dt) {
-                const target = hasPicture ? -.16 : .10
-                cameraPivot.rotation.y = reduced ? target : T.MathUtils.damp(cameraPivot.rotation.y, target, 4.5, dt)
+    function paintCapturedOnto(panel: Panel | null, image: HTMLCanvasElement, museumMat: boolean) {
+        if (!panel) return
+        panel.paint((c, w, h) => {
+            c.fillStyle = museumMat ? '#1b2230' : '#0f141e'
+            c.fillRect(0, 0, w, h)
+            const pad = museumMat ? w * .07 : 0
+            const bot = museumMat ? h * .14 : 0
+            const aw = w - pad * 2, ah = h - pad - bot
+            if (museumMat) {
+                c.fillStyle = '#ebe6dc'
+                c.fillRect(pad * .65, pad * .65, w - pad * 1.3, h - pad * .65 - bot * .28)
             }
-        }
-    })
+            const fit = Math.min(aw / image.width, ah / image.height)
+            const a = image.width * fit, b = image.height * fit
+            c.drawImage(image, pad + (aw - a) / 2, pad + (ah - b) / 2, a, b)
+            if (museumMat) {
+                text(c, 'ORBITAL GALLERY  ·  CAPTURED PRINT', w * .5, h - bot * .48, h * .048, '#2b3342', w * .84)
+            }
+        })
+    }
 
-    function picture(image: HTMLCanvasElement) {
-        hasPicture = true
-        const paintCaptured = (panel: Panel | null, museumMat: boolean) => {
-            if (!panel) return
-            panel.paint((c, w, h) => {
-                c.fillStyle = museumMat ? '#1b2230' : '#0f141e'
-                c.fillRect(0, 0, w, h)
-                const pad = museumMat ? w * .07 : 0
-                const bot = museumMat ? h * .14 : 0
-                const aw = w - pad * 2, ah = h - pad - bot
-                if (museumMat) {
-                    c.fillStyle = '#ebe6dc'
-                    c.fillRect(pad * .65, pad * .65, w - pad * 1.3, h - pad * .65 - bot * .28)
-                }
-                const fit = Math.min(aw / image.width, ah / image.height)
-                const a = image.width * fit, b = image.height * fit
-                c.drawImage(image, pad + (aw - a) / 2, pad + (ah - b) / 2, a, b)
-                if (museumMat) {
-                    text(c, 'ORBITAL GALLERY  ·  CAPTURED PRINT', w * .5, h - bot * .48, h * .048, '#2b3342', w * .84)
-                }
-            })
-        }
-        paintCaptured(easelLive, true)
-        paintCaptured(rearLcd, false)
+    function applyCapturedPhoto(image: HTMLCanvasElement) {
+        paintCapturedOnto(easelLive, image, true)
+        paintCapturedOnto(rearLcd, image, false)
         if (infoCard) {
             infoCard.paint((c, w, h) => {
                 c.fillStyle = '#141d2d'; c.fillRect(0, 0, w, h)
@@ -1259,6 +1297,95 @@ export function projectWing(
                 text(c, '可继续按 V 切换三套二次元画展', w * .5, h * .84, h * .074, '#7cd8ff', w * .86)
             })
         }
+    }
+
+    setup('photo', (p) => {
+        addGroundAo(p, 1.24, 2.20, PLINTH_Y.photo)
+
+        // 加载复古相机雕塑（缩放 0.86，降低约 33cm 彻底让出北墙主画视野；rearLcd 作为子物体自动按比例贴合！）
+        const cameraPivot = group(p, 0, 0, 0)
+        mountProp('photo', cameraPivot, model => {
+            const backHolder = group(model, .10, 1.54, -.282)
+            backHolder.rotation.y = Math.PI
+            rearLcd = screen(backHolder, 0, 0, 0, .84, .52, 768, true)
+            if (pendingPhoto) {
+                paintCapturedOnto(rearLcd, pendingPhoto, false)
+            } else {
+                rearLcd.paint((c, w, h) => {
+                    c.fillStyle = '#121926'; c.fillRect(0, 0, w, h)
+                    c.strokeStyle = 'rgba(216,184,132,0.55)'; c.lineWidth = 4
+                    c.strokeRect(14, 14, w - 28, h - 28)
+                    text(c, '12  /  ACG GALLERY', w * .5, h * .34, h * .11, '#dfc292', w * .84)
+                    text(c, '等待第一张展馆实拍', w * .5, h * .56, h * .14, '#eef4fc', w * .84)
+                    text(c, 'OPEN VIEWFINDER TO CAPTURE', w * .5, h * .78, h * .08, '#7cd8ff', w * .84)
+                })
+            }
+        }, .86)
+
+        // 博物馆级矮巧胡桃木暖金展示画架工厂（总高 ~0.94m，通透轻盈不挡北墙 12 幅画）
+        function makeGalleryEasel(sx: number, sz: number, yaw: number, w: number, h: number, res: number): Panel {
+            const st = group(p, sx, 0, sz)
+            st.rotation.y = yaw
+            mesh(st, bevelSlabGeo(T, w + .14, .044, .26, .04, .009, 2), deepWalnut, 0, .022, -.04, 1, 1, 1, false)
+            mesh(st, bevelBoxGeo(T, .048, .48, .048, .012, .006, 2), dark, 0, .26, -.06)
+            box(st, brass, 0, .26, -.034, .014, .44, .012)
+            const board = group(st, 0, .60, .02)
+            board.rotation.x = -.22
+            mesh(board, bevelBoxGeo(T, w + .12, h + .14, .042, .026, .009, 2), deepWalnut, 0, 0, -.016, 1, 1, 1, false)
+            mesh(board, bevelBoxGeo(T, w + .06, h + .08, .048, .018, .007, 2), brass, 0, 0, -.008)
+            box(board, warmWhite, 0, (h + .14) * .5 + .018, .024, w * .68, .012, .014)
+            return screen(board, 0, 0, .020, w, h, res, true)
+        }
+
+        // 右侧前方：实拍照片实时显影画架（100% 绑定 picture(image)）
+        easelLive = makeGalleryEasel(1.16, .62, -.42, .68, .54, 1024)
+        // 左侧前方：暮夜靛蓝暖金展馆摄影参数与三套画展切换提示签
+        infoCard = makeGalleryEasel(-1.16, .62, .42, .64, .50, 512)
+
+        if (pendingPhoto) {
+            applyCapturedPhoto(pendingPhoto)
+        } else {
+            easelLive.paint((c, w, h) => {
+                const g = c.createLinearGradient(0, 0, 0, h)
+                g.addColorStop(0, '#182235'); g.addColorStop(1, '#101724')
+                c.fillStyle = g; c.fillRect(0, 0, w, h)
+                c.strokeStyle = 'rgba(216,184,132,0.58)'; c.lineWidth = 4
+                c.strokeRect(20, 20, w - 40, h - 40)
+                c.strokeStyle = 'rgba(124,216,255,0.34)'; c.lineWidth = 2
+                c.strokeRect(42, 42, w - 84, h - 84)
+                text(c, 'LIVE GALLERY PRINT', w * .5, h * .28, h * .09, '#dfc292', w * .80)
+                text(c, '实拍显影画框', w * .5, h * .52, h * .15, '#f2f6fc', w * .80)
+                text(c, '打开取景器拍下展馆瞬间 · 实时装裱上墙', w * .5, h * .74, h * .072, '#7cd8ff', w * .84)
+            })
+            infoCard.paint((c, w, h) => {
+                const g = c.createLinearGradient(0, 0, 0, h)
+                g.addColorStop(0, '#182235'); g.addColorStop(1, '#101724')
+                c.fillStyle = g; c.fillRect(0, 0, w, h)
+                c.strokeStyle = 'rgba(216,184,132,0.52)'; c.lineWidth = 3
+                c.strokeRect(16, 16, w - 32, h - 32)
+                text(c, '12  ·  ACG GALLERY', w * .5, h * .18, h * .10, '#dfc292', w * .84)
+                text(c, '时光相册 · 次元美术馆', w * .5, h * .38, h * .12, '#f2f6fc', w * .84)
+                c.fillStyle = 'rgba(124,216,255,0.12)'; c.fillRect(w * .10, h * .52, w * .80, h * .14)
+                text(c, '50mm f/1.4  ·  MULTI-COATED', w * .5, h * .59, h * .082, '#7cd8ff', w * .82)
+                text(c, '按 V 键或点击按钮切换三套主题画展', w * .5, h * .80, h * .078, '#d6b482', w * .86)
+            })
+        }
+
+        return {
+            label: () => '打开取景器',
+            toggle() { },
+            isActive: () => Math.abs(cameraPivot.rotation.y - (hasPicture ? -.16 : .10)) > 1e-3,
+            tick(dt) {
+                const target = hasPicture ? -.16 : .10
+                cameraPivot.rotation.y = reduced ? target : T.MathUtils.damp(cameraPivot.rotation.y, target, 4.5, dt)
+            }
+        }
+    })
+
+    function picture(image: HTMLCanvasElement) {
+        hasPicture = true
+        pendingPhoto = image
+        if (built.has('photo')) applyCapturedPhoto(image)
     }
 
     // =========================================================================
@@ -1419,7 +1546,7 @@ export function projectWing(
             const lineMat = new T.MeshBasicMaterial({
                 color: info.color, transparent: true, opacity: .28, depthWrite: false, toneMapped: true
             })
-            mesh(g, tagBodyGeo, gunmetal, 0, 0, -.004, 1, 1, 1, true)
+            mesh(g, tagBodyGeo, gunmetal, 0, 0, -.004, 1, 1, 1, false)
             box(g, lineMat, 0, .125, .012, .74, .010, .010)
             const pointer = box(g, lineMat, -info.side * .56, 0, -.06, .32, .008, .008)
             pointer.userData.dynamic = true
@@ -1513,37 +1640,67 @@ export function projectWing(
             parent.add(merged)
         }
     }
-    for (const exhibit of Object.values(exhibits)) batch(exhibit)
+    function hasActiveAnim(): boolean {
+        for (const id of ALL_PROJECT_IDS) {
+            const e = exhibits[id]
+            if (!e || !e.visible) continue
+            if (realActivities[id]?.isActive?.()) return true
+        }
+        return false
+    }
 
     function tick(dt: number, camera: any, opening: boolean) {
+        const { x, y, z } = camera.position
+        const inSealedPhoto = !opening && x < -29.4 && x > -41.8 && z > 2.4 && z < 16.6 && y < 4.95
+        const deepSealedPhoto = inSealedPhoto && x < -31.5
+        const inSEDeep = !opening && x > 16.4 && z > 16.5
+
+        const mytimeVisible = !opening && !inSealedPhoto && !inSEDeep
+        if (mytimeVisible) ensureBuilt('mytime')
         if (exhibits.mytime) {
-            exhibits.mytime.visible = !opening
-            if (exhibits.mytime.visible) activities.mytime?.tick?.(dt)
+            exhibits.mytime.visible = mytimeVisible
+            if (mytimeAlcove) mytimeAlcove.visible = mytimeVisible
+            if (mytimeVisible) realActivities.mytime?.tick?.(dt)
         }
-        const { x, z } = camera.position
+
         for (const id of MONUMENT_IDS) {
-            const e = exhibits[id]
-            if (!e) continue
+            const s = stations[id]
+            if (!s) continue
             let visible = false
             if (!opening) {
-                const nearby = Math.hypot(x - e.position.x, z - e.position.z)
-                // Strict walled-wing occlusion culling: eliminates invisible off-wing Blender GLB draw calls from lobby!
-                if (id === 'photo') visible = x < -27.2 && z > 1.2 && z < 17.8
-                else if (id === 'news') visible = (x > 9.5 && z > -1 && z < 21) || nearby < 18
-                else if (id === 'tracking') visible = (x > 21.5 && z > -6 && z < 21) || nearby < 18
-                else if (id === 'paper') visible = (x > 14.5 && z > 11.5) || nearby < 18
-                else if (id === 'ledger') visible = (x > 21.5 && z > 11.5) || nearby < 18
-                else if (id === 'essay') visible = (x < -14.5 && z > -6 && z < 22) || nearby < 18
-                else if (id === 'homepage') visible = (x < -12.5 && z > 11.5) || nearby < 18
-                else visible = nearby < 24
+                if (id === 'photo') {
+                    visible = x < -27.2 && z > 1.2 && z < 17.8
+                } else if (id === 'essay') {
+                    if (!deepSealedPhoto) {
+                        const nearby = Math.hypot(x - s.x, z - s.z)
+                        visible = (x < -14.5 && z > -6 && z < 22) || nearby < 18
+                    }
+                } else if (!inSealedPhoto) {
+                    const nearby = Math.hypot(x - s.x, z - s.z)
+                    // Strict walled-wing occlusion culling: eliminates invisible off-wing Blender GLB draw calls from lobby!
+                    if (id === 'news') visible = (x > 9.5 && z > -1 && z < 21) || nearby < 18
+                    else if (id === 'tracking') visible = (x > 21.5 && z > -6 && z < 21) || nearby < 18
+                    else if (id === 'paper') visible = (x > 14.5 && z > 11.5) || nearby < 18
+                    else if (id === 'ledger') visible = (x > 21.5 && z > 11.5) || nearby < 18
+                    else if (id === 'homepage') visible = (x < -12.5 && z > 11.5) || nearby < 18
+                    else visible = nearby < 24
+                }
             }
+            if (visible) ensureBuilt(id)
+            const e = exhibits[id]
+            if (!e) continue
             e.visible = visible
             if (visible) {
+                if (e.userData.needsShadowBake) {
+                    e.userData.needsShadowBake = false
+                    e.traverse((o: any) => { if (o.userData?.needsShadowBake) o.userData.needsShadowBake = false })
+                    triggerSpotShadow()
+                }
                 const job = propJobs.get(id)
                 if (job && !job.started && !job.done) void job.load('high')
-                activities[id]?.tick?.(dt)
+                realActivities[id]?.tick?.(dt)
             }
         }
     }
-    return { activities, tick, picture, ensureProp, preloadNextProp }
+    return { activities, tick, picture, ensureProp, preloadNextProp, ensureBuilt, hasActiveAnim }
 }

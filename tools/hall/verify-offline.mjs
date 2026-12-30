@@ -158,11 +158,14 @@ for (const requiredId of ['archive', 'reader', 'finder', 'shutter', 'proof', 'al
 // 5. Decode every embedded asset through portable bootstrap & verify byte fidelity
 const paths = Object.keys(data)
 const expectedModels = new Set(rooms.flatMap(room => [room.model, room.variant]).filter(Boolean))
+const usesExternalThree = script.includes('vendor/three/three.module.js')
 const requiredPaths = new Set([
-    'vendor/three/three.module.js',
-    'vendor/three/meshopt_decoder.module.js',
-    'vendor/utils/BufferGeometryUtils.js',
-    'vendor/three/GLTFLoader.js',
+    ...(usesExternalThree ? [
+        'vendor/three/three.module.js',
+        'vendor/three/meshopt_decoder.module.js',
+        'vendor/utils/BufferGeometryUtils.js',
+        'vendor/three/GLTFLoader.js'
+    ] : []),
     'models/hall/apollo/film.mp4',
     ...Array.from({ length: 35 }, (_, i) => `textures/hall/anime/gallery-${twoDigits(i + 1)}.webp`),
     ...[1, 2, 3, 4, 5, 6].map(i => `models/hall/apollo/0${i}.webp`),
@@ -263,10 +266,17 @@ assert.equal(Object.keys(data).length, 0, `Expected embedded asset map to be fre
 assert.equal(models, expectedModels.size + hallProps.length, `Expected ${expectedModels.size + hallProps.length} decoded GLB models, got ${models}`)
 assert.equal(pbrTextures, hallTextures.length, `Expected ${hallTextures.length} decoded hall PBR textures, got ${pbrTextures}`)
 assert.equal(movies, 1, `Expected 1 embedded MP4 movie, got ${movies}`)
-assert.equal(modules, 4, `Expected 4 embedded ES vendor modules, got ${modules}`)
+assert.equal(modules, usesExternalThree ? 4 : 0, `Expected ${usesExternalThree ? 4 : 0} embedded ES vendor modules, got ${modules}`)
 
-// 6. Verify story templates 1:1 with site build and confirm every local <img> resolves
+// 6. Verify story templates 1:1 with site build (inline or external storyUrl fragments) and confirm every local <img> resolves
 const siteTemplates = extractTemplates(site)
+if (siteTemplates.size === 0) {
+    for (const post of siteData.posts) {
+        if (post.storyUrl) {
+            siteTemplates.set(post.id, readFileSync(toDiskPath(post.storyUrl), 'utf8'))
+        }
+    }
+}
 const offlineTemplates = extractTemplates(html)
 assert.equal(offlineTemplates.size, 12, 'Expected exactly 12 offline story templates')
 for (const id of postById.keys()) {

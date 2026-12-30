@@ -37,7 +37,7 @@ export interface EnvironmentHandle {
     materials: ArchitecturalMaterials
     colliders: Box2Tuple[]
     stats: EnvironmentStats
-    tick: (elapsed: number, dt: number, opening?: boolean) => void
+    tick: (elapsed: number, dt: number, opening?: boolean, camera?: any) => void
     dispose: () => void
 }
 
@@ -193,6 +193,38 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     group.name = 'orbital-hall-environment'
     scene.add(group)
 
+    type ZoneKey = 'central' | 'northSides' | 'southBays' | 'wingSE' | 'wingSW' | 'exterior' | 'anime12'
+    const zoneGroups: Record<ZoneKey, any> = {
+        central: new T.Group(),
+        northSides: new T.Group(),
+        southBays: new T.Group(),
+        wingSE: new T.Group(),
+        wingSW: new T.Group(),
+        exterior: new T.Group(),
+        anime12: new T.Group()
+    }
+    for (const [k, g] of Object.entries(zoneGroups)) {
+        g.name = 'env-' + k
+        group.add(g)
+    }
+
+    function classifyZone(x: number, z: number, mat?: any): ZoneKey {
+        if (
+            mat === M.orbitalMetalInstanced ||
+            mat === M.orbitalEmissiveInstanced ||
+            mat === M.orbitalSolarInstanced ||
+            z < -24.5 || x < -42.5 || x > 38.5 || z > 32.5
+        ) {
+            return 'exterior'
+        }
+        if (x < -29.05 && x > -41.9 && z > 2.05 && z < 16.95) return 'anime12'
+        if (x > 16.1 && z > 1.8) return 'wingSE'
+        if (x < -16.1 && z > 1.8) return 'wingSW'
+        if (x >= -16.1 && x <= 16.1 && z > 14.2) return 'southBays'
+        if ((x < -16.1 || x > 16.1) && z <= 1.8) return 'northSides'
+        return 'central'
+    }
+
     const colliders: Box2Tuple[] = []
     const ownedGeometries: any[] = []
     const bespokeMeshes: any[] = []
@@ -211,6 +243,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     }
 
     type Bucket = {
+        zone: ZoneKey
         geom: any
         mat: any
         layer: number
@@ -242,20 +275,22 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
         geomKey: GeomKey,
         mat: any,
         matrix: any,
-        opts: { color?: string; layer?: number; renderOrder?: number; noRaycast?: boolean; castShadow?: boolean } = {}
+        opts: { color?: string; layer?: number; renderOrder?: number; noRaycast?: boolean; castShadow?: boolean; zone?: ZoneKey } = {}
     ) {
         let mid = matIds.get(mat)
         if (!mid) {
             mid = nextMatId++
             matIds.set(mat, mid)
         }
+        const zone = opts.zone ?? classifyZone(matrix.elements[12], matrix.elements[14], mat)
         const layer = opts.layer ?? 0
         const renderOrder = opts.renderOrder ?? 0
         const castShadow = !!opts.castShadow && layer === 0
-        const key = `${geomKey}:${mid}:${layer}:${renderOrder}:${castShadow ? 1 : 0}`
+        const key = `${zone}:${geomKey}:${mid}:${layer}:${renderOrder}:${castShadow ? 1 : 0}`
         let bucket = buckets.get(key)
         if (!bucket) {
             bucket = {
+                zone,
                 geom: geoms[geomKey],
                 mat,
                 layer,
@@ -337,14 +372,24 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
         return mesh
     }
 
-    const floorGoldGeos: any[] = []
-    const haloMetalGeos: any[] = []
+    const floorGoldByZone = new Map<ZoneKey, any[]>()
+    const haloMetalByZone = new Map<ZoneKey, any[]>()
 
     function pushFloorRing(x: number, z: number, innerR: number, outerR: number, y = 0.014, segs = 72) {
         const g = new T.RingGeometry(innerR, outerR, segs)
         g.rotateX(-Math.PI / 2)
         g.translate(x, y, z)
-        floorGoldGeos.push(g)
+        const zKey = classifyZone(x, z)
+        let list = floorGoldByZone.get(zKey)
+        if (!list) { list = []; floorGoldByZone.set(zKey, list) }
+        list.push(g)
+    }
+
+    function pushHaloGeo(x: number, z: number, g: any) {
+        const zKey = classifyZone(x, z)
+        let list = haloMetalByZone.get(zKey)
+        if (!list) { list = []; haloMetalByZone.set(zKey, list) }
+        list.push(g)
     }
 
     // =========================================================================
@@ -534,12 +579,12 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
             addInst('bevel', mat, x + c * lx + s * lz, ly, z - s * lx + c * lz, sx, sy, sz, yaw, 0, 0, col, 0, 0, false, cast)
         }
         const legX = length * 0.34
-        put(-legX, 0.19, 0, 0.30, 0.38, depth * 0.84, M.hullMetalInstanced, COL.satinTi, true)
-        put(legX, 0.19, 0, 0.30, 0.38, depth * 0.84, M.hullMetalInstanced, COL.satinTi, true)
+        put(-legX, 0.19, 0, 0.30, 0.38, depth * 0.84, M.hullMetalInstanced, COL.satinTi, false)
+        put(legX, 0.19, 0, 0.30, 0.38, depth * 0.84, M.hullMetalInstanced, COL.satinTi, false)
         put(-legX, 0.04, 0, 0.36, 0.08, depth * 0.92, M.darkMetalInstanced, COL.gunmetal)
         put(legX, 0.04, 0, 0.36, 0.08, depth * 0.92, M.darkMetalInstanced, COL.gunmetal)
         put(0, 0.28, 0, length * 0.64, 0.06, depth * 0.36, M.darkMetalInstanced, COL.gunmetal)
-        put(0, 0.42, 0, length, 0.095, depth, M.flutedWood, undefined, true)
+        put(0, 0.42, 0, length, 0.095, depth, M.flutedWood, undefined, false)
         put(-length * 0.5 - 0.02, 0.42, 0, 0.04, 0.088, depth * 0.96, M.brightMetalInstanced, COL.aeroGold)
         put(length * 0.5 + 0.02, 0.42, 0, 0.04, 0.088, depth * 0.96, M.brightMetalInstanced, COL.aeroGold)
         addFloorAO(x, z, length + 0.72, depth + 0.64, yaw)
@@ -612,7 +657,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     padDecal.rotation.x = -Math.PI / 2
     padDecal.position.set(stations.freedom.x, 0.014, stations.freedom.z)
     padDecal.renderOrder = 1
-    addBespoke(padDecal, group, 1, true)
+    addBespoke(padDecal, zoneGroups.central, 1, true)
 
     pushFloorRing(stations.freedom.x, stations.freedom.z, 8.08, 8.18, 0.014, 96)
     for (let q = 0; q < 4; q++) {
@@ -639,7 +684,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     rugMesh.rotation.x = -Math.PI / 2
     rugMesh.position.set(rugX, 0.012, rugZ)
     rugMesh.receiveShadow = true
-    addBespoke(rugMesh, group, 1, true)
+    addBespoke(rugMesh, zoneGroups.central, 1, true)
     // Recessed champagne-bronze perimeter border & corner miter brackets around welcome carpet (Layer 1)
     for (const side of [-1, 1]) {
         addInst('bevel', M.brightMetalInstanced, rugX, 0.015, rugZ + side * (rugD * 0.5 + 0.03), rugW + 0.14, 0.012, 0.06, 0, 0, 0, COL.aeroGold, 1, 0, true)
@@ -746,7 +791,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     const orbitalRingGroup = new T.Group()
     orbitalRingGroup.position.set(18, -16, -178)
     orbitalRingGroup.rotation.set(0.32, -0.16, -0.24)
-    group.add(orbitalRingGroup)
+    zoneGroups.exterior.add(orbitalRingGroup)
 
     const ringSpin = new T.Group()
     orbitalRingGroup.add(ringSpin)
@@ -808,7 +853,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
             const bx = spec.x + cy * offset
             const bz = spec.z - sy * offset
             for (const side of [-1, 1]) {
-                addInst('bevel', M.orbitalSolarInstanced, bx, spec.y + side * 14.2, bz, 10.2, 23.0, 0.28, spec.yaw, spec.pitch + 0.30, 0, undefined, 2, 0, true)
+                addInst('bevel', M.orbitalMetalInstanced, bx, spec.y + side * 14.2, bz, 10.2, 23.0, 0.28, spec.yaw, spec.pitch + 0.30, 0, '#2c68b8', 2, 0, true)
             }
         }
     }
@@ -835,7 +880,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     const bpMesh = new T.Mesh(trackGeo(new T.PlaneGeometry(bpW, bpH)), M.starshipBlueprint)
     bpMesh.position.set(bpX, bpY, bpZ - 0.02)
     bpMesh.rotation.y = Math.PI
-    addBespoke(bpMesh, group, 0, true)
+    addBespoke(bpMesh, zoneGroups.northSides, 0, true)
 
     for (const x of [-35.2, -22.4]) addHullRib(x, 1.5, Math.PI, 13.4, true)
     addWallArmorRun(-41.0, -23.54, -17.0, -23.54, 0, 0.42, 2.66, 4.0)
@@ -931,10 +976,10 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     const mimRingBot = new T.RingGeometry(3.25, 4.45, 48)
     mimRingBot.rotateX(Math.PI / 2)
     mimRingBot.translate(mimX, 9.92, mimZ)
-    haloMetalGeos.push(mimRingBot)
+    pushHaloGeo(mimX, mimZ, mimRingBot)
     const mimRingCyl = new T.CylinderGeometry(4.46, 4.46, 0.32, 48, 1, true)
     mimRingCyl.translate(mimX, 10.08, mimZ)
-    haloMetalGeos.push(mimRingCyl)
+    pushHaloGeo(mimX, mimZ, mimRingCyl)
     pushFloorRing(mimX, mimZ, 3.85, 3.91)
 
     // Curated Museum Bench #4: Bay 04 Mimir Reading Lounge
@@ -968,7 +1013,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     const hexDiffuser = new T.Mesh(trackGeo(createHexPlateGeometry(T, 2.36)), M.softboxDiffuser)
     hexDiffuser.position.set(carX, hexY - 0.06, carZ)
     hexDiffuser.rotation.y = carYaw
-    addBespoke(hexDiffuser, group, 2, true)
+    addBespoke(hexDiffuser, zoneGroups.central, 2, true)
 
     // Aerospace Acoustic Louvers on East backdrop wall (satin titanium-silver + gold trim + inset walnut)
     // Brightened metal bevel edges so the Lava Red Apollo IE silhouette reads cleanly against a luminous studio wall.
@@ -983,7 +1028,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
             0.14, 4.22, 0.12,
             -0.28, 0, 0,
             isWalnut ? undefined : COL.satinTi,
-            0, 0, false, true
+            0, 0, false, false
         )
         if (!isWalnut) {
             addInst('bevel', M.brightMetalInstanced, 15.35, 2.62, lz, 0.025, 4.14, 0.03, -0.28, 0, 0, COL.machinedAl)
@@ -1006,7 +1051,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
         const sz = carZ - Math.sin(a) * 3.86
         stanchionPts.push([sx, sz])
         addInst('cyl', M.darkMetalInstanced, sx, 0.025, sz, 0.26, 0.05, 0.26, 0, 0, 0, COL.gunmetal)
-        addInst('cyl', M.hullMetalInstanced, sx, 0.40, sz, 0.042, 0.72, 0.042, 0, 0, 0, COL.satinTi, 0, 0, false, true)
+        addInst('cyl', M.hullMetalInstanced, sx, 0.40, sz, 0.042, 0.72, 0.042, 0, 0, 0, COL.satinTi, 0, 0, false, false)
         addInst('cyl', M.darkMetalInstanced, sx, 0.77, sz, 0.060, 0.036, 0.060, 0, 0, 0, COL.aeroGold)
         addFloorAO(sx, sz, 0.56, 0.56)
     }
@@ -1040,12 +1085,12 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     causticsFloorMesh.rotation.x = -Math.PI / 2
     causticsFloorMesh.position.set(whX, 0.022, whZ)
     causticsFloorMesh.renderOrder = 2
-    addBespoke(causticsFloorMesh, group, 2, true)
+    addBespoke(causticsFloorMesh, zoneGroups.southBays, 2, true)
 
     const whaleRing = new T.TorusGeometry(3.4, 0.1, 12, 64)
     whaleRing.rotateX(Math.PI / 2)
     whaleRing.translate(whX, 9.85, whZ)
-    haloMetalGeos.push(whaleRing)
+    pushHaloGeo(whX, whZ, whaleRing)
 
     // Illuminated inner pelagic ocean-cyan museum luminaire ring & 4 machined-aluminum suspension rods (Layer 2)
     const whaleGlowRing = new T.Mesh(
@@ -1054,7 +1099,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     )
     whaleGlowRing.rotation.x = Math.PI / 2
     whaleGlowRing.position.set(whX, 9.76, whZ)
-    addBespoke(whaleGlowRing, group, 2, true)
+    addBespoke(whaleGlowRing, zoneGroups.southBays, 2, true)
     for (let i = 0; i < 4; i++) {
         const a = i * half + Math.PI * 0.25
         const rx = whX + Math.cos(a) * 3.38
@@ -1111,7 +1156,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
         const ring = new T.TorusGeometry(offset, 0.065, 10, 48)
         ring.rotateX(Math.PI / 2)
         ring.translate(cx, y + 0.14, cz)
-        haloMetalGeos.push(ring)
+        pushHaloGeo(cx, cz, ring)
         for (let i = 0; i < 4; i++) {
             const a = i * half + Math.PI * 0.25
             const lx = cx + Math.cos(a) * offset
@@ -1161,7 +1206,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     const trDiffuser = new T.Mesh(trackGeo(new T.PlaneGeometry(3.45, 3.45)), M.softboxDiffuser)
     trDiffuser.rotation.x = Math.PI / 2
     trDiffuser.position.set(trX, 8.46, trZ)
-    addBespoke(trDiffuser, group, 2, true)
+    addBespoke(trDiffuser, zoneGroups.wingSE, 2, true)
 
     // 10B. SW Wing Aerospace Halls (13 essay + 14 homepage — skipping Hall 12 photo twilight ceiling!)
     for (let z = 3.4; z <= 15.6; z += 1.75) {
@@ -1188,7 +1233,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     essayCaustics.rotation.x = -Math.PI / 2
     essayCaustics.position.set(stations.essay.x, 0.020, stations.essay.z)
     essayCaustics.renderOrder = 2
-    addBespoke(essayCaustics, group, 2, true)
+    addBespoke(essayCaustics, zoneGroups.wingSW, 2, true)
     addLightShaft(stations.essay.x, 9.8, stations.essay.z, stations.essay.x, 0.4, stations.essay.z, 3.55, '#cfe4ff')
 
     // Hall 14 (homepage · 压轴大殿): monumental celestial champagne-gold halo + ceremonial promenade floor uplights
@@ -1196,7 +1241,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     const hpOuterRing = new T.Mesh(trackGeo(new T.TorusGeometry(4.45, 0.055, 10, 72)), M.trimAmber)
     hpOuterRing.rotation.x = Math.PI / 2
     hpOuterRing.position.set(stations.homepage.x, 8.78, stations.homepage.z)
-    addBespoke(hpOuterRing, group, 2, true)
+    addBespoke(hpOuterRing, zoneGroups.wingSW, 2, true)
     for (const side of [-1, 1]) {
         for (let i = 0; i < 4; i++) {
             addInst('bevel', M.trimInstanced, stations.homepage.x + side * (5.2 + i * 1.9), 0.015, stations.homepage.z + 1.85, 0.95, 0.008, 0.045, 0, 0, 0, COL.aeroGold, 1, 0, true)
@@ -1255,16 +1300,18 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     addBench(-35.5, 15.65, Math.PI, 2.4, 0.56) // Hall 12 warm oak bench along closed South gallery wall
 
     // =========================================================================
-    // 11. BAKE MERGED STATIC RINGS/HALOS & ALL INSTANCEDMESH BUCKETS
+    // 11. BAKE MERGED STATIC RINGS/HALOS & ALL INSTANCEDMESH BUCKETS BY ZONE
     // =========================================================================
-    if (floorGoldGeos.length) {
-        const m = new T.Mesh(trackGeo(mergeStaticGeometries(T, floorGoldGeos)), M.brushedBrass)
+    for (const [zKey, geos] of floorGoldByZone) {
+        if (!geos.length) continue
+        const m = new T.Mesh(trackGeo(mergeStaticGeometries(T, geos)), M.brushedBrass)
         m.receiveShadow = true
-        addBespoke(m, group, 1, true)
+        addBespoke(m, zoneGroups[zKey], 1, true)
     }
-    if (haloMetalGeos.length) {
-        const m = new T.Mesh(trackGeo(mergeStaticGeometries(T, haloMetalGeos)), M.wallDarkTrim)
-        addBespoke(m, group, 2, true)
+    for (const [zKey, geos] of haloMetalByZone) {
+        if (!geos.length) continue
+        const m = new T.Mesh(trackGeo(mergeStaticGeometries(T, geos)), M.wallDarkTrim)
+        addBespoke(m, zoneGroups[zKey], 2, true)
     }
 
     let totalInstances = 0
@@ -1273,7 +1320,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     for (const m of bespokeMeshes) {
         if ((m.layers.mask & 1) !== 0) mirrorDrawCalls++
     }
-    for (const { geom, mat, layer, renderOrder, noRaycast, castShadow, matrices, colors } of buckets.values()) {
+    for (const { zone, geom, mat, layer, renderOrder, noRaycast, castShadow, matrices, colors } of buckets.values()) {
         if (!matrices.length) continue
         const im = new T.InstancedMesh(geom, mat, matrices.length)
         for (let i = 0; i < matrices.length; i++) {
@@ -1289,7 +1336,7 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
         else mirrorDrawCalls++
         if (renderOrder !== 0) im.renderOrder = renderOrder
         if (noRaycast) im.raycast = noopRaycast
-        group.add(im)
+        zoneGroups[zone].add(im)
         instancedMeshes++
         totalInstances += matrices.length
     }
@@ -1304,15 +1351,42 @@ export function buildEnvironment(ctx: EnvironmentContext): EnvironmentHandle {
     }
 
     // =========================================================================
-    // 12. PER-FRAME ANIMATION TICK & CLEAN DISPOSAL
+    // 12. PER-FRAME ANIMATION TICK, 6-ZONE VISIBILITY CULLING & CLEAN DISPOSAL
     // =========================================================================
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
-    function tick(elapsed: number, dt: number, _opening = false) {
+    function tick(elapsed: number, dt: number, opening = false, camera?: any) {
+        if (camera) {
+            const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z
+            const inSealedPhoto = !opening && cx < -29.4 && cx > -41.8 && cz > 2.4 && cz < 16.6 && cy < 4.95
+            const deepSealedPhoto = inSealedPhoto && cx < -31.5
+            const animeVisible = !opening && cx < -16.2 && cz > 1.2 && cz < 17.8
+
+            zoneGroups.anime12.visible = animeVisible
+            if (inSealedPhoto) {
+                zoneGroups.central.visible = false
+                zoneGroups.northSides.visible = false
+                zoneGroups.southBays.visible = false
+                zoneGroups.wingSE.visible = false
+                zoneGroups.wingSW.visible = !deepSealedPhoto
+                zoneGroups.exterior.visible = false
+                motesMesh.visible = false
+            } else {
+                zoneGroups.central.visible = true
+                zoneGroups.northSides.visible = true
+                zoneGroups.exterior.visible = true
+                zoneGroups.wingSE.visible = !opening && (cx > 6.0 || (cx > -2 && cz > -2))
+                zoneGroups.wingSW.visible = !opening && ((cx < -6.0 && cz > -12.0) || cx < -15.8)
+                zoneGroups.southBays.visible = !opening && !(cx > 16.4 && cz > 16.5)
+                motesMesh.visible = true
+            }
+            causticsFloorMesh.visible = zoneGroups.southBays.visible
+            essayCaustics.visible = zoneGroups.wingSW.visible
+        }
         if (!reduced) {
             matLib.tick(elapsed)
-            ringSpin.rotation.z += dt * 0.009
-            motesMesh.position.y = Math.sin(elapsed * 0.35) * 0.22
+            if (zoneGroups.exterior.visible) ringSpin.rotation.z += dt * 0.009
+            if (motesMesh.visible) motesMesh.position.y = Math.sin(elapsed * 0.35) * 0.22
         }
     }
 
