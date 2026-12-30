@@ -324,6 +324,7 @@ export function projectWing(
     type PropJob = { load: (priority?: 'high' | 'low') => Promise<void>; started: boolean; done: boolean }
     const propJobs = new Map<string, PropJob>()
     const prefetchedProps = new Set<string>()
+    const highPriorityProps = new Set<string>()
 
     function mountProp(id: string, parent: any, onReady?: (model: any) => void, scale = 1) {
         if (!loader || !base) return
@@ -332,6 +333,7 @@ export function projectWing(
             started: false,
             done: false,
             load(priority: 'high' | 'low' = 'high') {
+                if (priority !== 'low') highPriorityProps.add(id)
                 if (job.done) return Promise.resolve()
                 if (pending) return pending
                 job.started = true
@@ -365,7 +367,7 @@ export function projectWing(
                             }
                         })
                         const precompile = scene.userData?.precompile
-                        if (typeof precompile === 'function') await precompile(model)
+                        if (!highPriorityProps.has(id) && typeof precompile === 'function') await precompile(model)
                         parent.add(model)
                         onReady?.(model)
                         job.done = true

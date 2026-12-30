@@ -88,6 +88,33 @@ type Plate={key:string; map:any; matrix:any; aspect:number; ready:boolean; used:
 const turns=Math.PI*2
 const sharedProgramKey=()=>'apollo-studio-projection-v2'
 
+// Preload the 4 Cycles projection plates facing the Bay 05 arrival viewpoint in parallel with apollo.glb
+// so the Golden Dragon paintwork renders immediately on mount without waiting for a second serial round-trip.
+const prefetchedApolloImgs=new Map<string,{img:HTMLImageElement;loaded:boolean;failed:boolean;cbs:Array<()=>void>}>()
+const APOLLO_ARRIVAL_PLATES=['v10-20','v10-21','v10-19','v10-22'] as const
+
+export function prefetchApolloArrival(base:URL){
+    if(typeof Image==='undefined')return
+    for(const key of APOLLO_ARRIVAL_PLATES){
+        if(prefetchedApolloImgs.has(key))continue
+        const img=new Image()
+        img.decoding='async'
+        ;(img as any).fetchPriority='high'
+        const rec={img,loaded:false,failed:false,cbs:[] as Array<()=>void>}
+        img.onload=()=>{
+            rec.loaded=true
+            const list=rec.cbs.splice(0)
+            for(const cb of list)cb()
+        }
+        img.onerror=()=>{
+            rec.failed=true
+            rec.cbs.length=0
+        }
+        img.src=file(base,'models/hall/apollo/'+key+'.webp')
+        prefetchedApolloImgs.set(key,rec)
+    }
+}
+
 export function studioCar(T:any, root:any, center:any, base:URL) {
     root.userData.exhibitId='models'
     const loader=new T.TextureLoader()
@@ -167,13 +194,35 @@ export function studioCar(T:any, root:any, center:any, base:URL) {
             const yaw=i*turns/n,pitch=e*Math.PI/180
             const s=Math.sin(yaw),c=Math.cos(yaw),sb=Math.sin(pitch),cb=Math.cos(pitch)
             const matrix=new T.Matrix3().set(c,0,-s,-s*sb,cb,-c*sb,s*cb,sb,c*cb)
-            const map=loader.load(file(base,'models/hall/apollo/'+key+'.webp'),()=>{entry.ready=true;readyCount++},
-                undefined,()=>console.warn('赛车视角载入失败，使用车身材质',key))
-            map.colorSpace=T.SRGBColorSpace
-            map.generateMipmaps=false;map.minFilter=T.LinearFilter
-            const entry:Plate={key,map,matrix,aspect:e===10?16/9:e===39?896/832:1,ready:false,used:stamp}
-            item=entry
-            cache.set(key,item)
+            let map:any
+            const pre=prefetchedApolloImgs.get(key)
+            if(pre && !pre.failed){
+                map=new T.Texture(pre.img)
+                map.colorSpace=T.SRGBColorSpace
+                map.generateMipmaps=false;map.minFilter=T.LinearFilter
+                const entry:Plate={key,map,matrix,aspect:e===10?16/9:e===39?896/832:1,ready:pre.loaded,used:stamp}
+                if(pre.loaded){
+                    map.needsUpdate=true
+                    readyCount++
+                }else {
+                    pre.cbs.push(()=>{
+                        entry.ready=true
+                        map.needsUpdate=true
+                        readyCount++
+                    })
+                }
+                item=entry
+                cache.set(key,item)
+            }else {
+                const entry:Plate={key,map:null,matrix,aspect:e===10?16/9:e===39?896/832:1,ready:false,used:stamp}
+                map=loader.load(file(base,'models/hall/apollo/'+key+'.webp'),()=>{entry.ready=true;readyCount++},
+                    undefined,()=>console.warn('赛车视角载入失败，使用车身材质',key))
+                map.colorSpace=T.SRGBColorSpace
+                map.generateMipmaps=false;map.minFilter=T.LinearFilter
+                entry.map=map
+                item=entry
+                cache.set(key,item)
+            }
         }
         item.used=stamp
         return item

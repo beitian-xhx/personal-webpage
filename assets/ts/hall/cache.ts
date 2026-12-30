@@ -6,7 +6,8 @@ const MEDIA_CACHE_PREFIX = 'hall-media-'
 const CACHE_NAME = MEDIA_CACHE_PREFIX + 'v2'
 const CDN_HOSTS = ['fastly.jsdelivr.net', 'gcore.jsdelivr.net'] as const
 const CDN_PREF_KEY = 'beitian-hall-cdn-pref'
-const HEDGE_DELAY_MS = 650
+const HEDGE_DELAY_MS = 1450
+const HEDGE_ORIGIN_TRUST_MS = 2200
 
 type ProgressCb = (loaded: number, total: number) => void
 type FetchOpts = {
@@ -108,11 +109,12 @@ function isValidGlb(buf: ArrayBuffer): boolean {
     return v[0] === 0x67 && v[1] === 0x6c && v[2] === 0x54 && v[3] === 0x46 // 'glTF'
 }
 
-function getPreferredSource(): 'origin' | 'cdn' {
+function getPreferredSource(): 'origin' | 'cdn' | '' {
     try {
-        return sessionStorage.getItem(CDN_PREF_KEY) === 'cdn' ? 'cdn' : 'origin'
+        const v = sessionStorage.getItem(CDN_PREF_KEY)
+        return v === 'cdn' || v === 'origin' ? v : ''
     } catch {
-        return 'origin'
+        return ''
     }
 }
 
@@ -148,8 +150,10 @@ async function fetchWithHedge(url: string, priority?: 'high' | 'low'): Promise<{
     }
 
     // If an early origin fetch is already in flight, let origin be primary so we never waste its TCP/TLS head start,
-    // while still launching the CDN hedge if TTFB exceeds HEDGE_DELAY_MS.
-    const preferCdn = !earlyPromise && getPreferredSource() === 'cdn'
+    // while still launching the CDN hedge if TTFB stalls beyond threshold.
+    const pref = getPreferredSource()
+    const preferCdn = !earlyPromise && pref === 'cdn'
+    const hedgeDelay = !preferCdn && pref === 'origin' ? HEDGE_ORIGIN_TRUST_MS : HEDGE_DELAY_MS
     const primaryUrl = preferCdn ? cdnUrl : url
     const secondaryUrl = preferCdn ? url : cdnUrl
     const primarySrc: 'origin' | 'cdn' = preferCdn ? 'cdn' : 'origin'
@@ -219,8 +223,8 @@ async function fetchWithHedge(url: string, priority?: 'high' | 'low'): Promise<{
             })
             .catch(err => handleFail(err, true))
 
-        // Only launch the hedged mirror if primary TTFB exceeds HEDGE_DELAY_MS (0 extra traffic on fast connections!).
-        hedgeTimer = window.setTimeout(startSecondary, HEDGE_DELAY_MS)
+        // Only launch the hedged mirror if primary TTFB exceeds hedgeDelay (eliminates wasted cold TLS when origin responds normally!).
+        hedgeTimer = window.setTimeout(startSecondary, hedgeDelay)
     })
 }
 

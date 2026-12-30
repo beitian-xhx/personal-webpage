@@ -1,5 +1,5 @@
 import { projectWing } from './projects'
-import { studioCar } from './apollo'
+import { studioCar, prefetchApolloArrival } from './apollo'
 import { file } from './resources'
 import { fetchCachedBuffer } from './cache'
 import { canvasMap } from './render'
@@ -59,6 +59,7 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
     const wing=projectWing(T,scene,kit,rooms,loader,base,needShadow,needSpotShadow)
     const loaded=new Map<string,any>()
     const pending=new Map<string,Promise<any>>()
+    const highPriorityNames=new Set<string>()
     const failed=new Set<string>()
     const controls: Record<string,boolean>={}
     let studio:ReturnType<typeof studioCar>|undefined, flame:any, time=0
@@ -325,19 +326,26 @@ export function createExhibits(T:any, scene:any, kit:any, loader:any, rooms:Room
         return root
     }
     function ensure(name:string, opts?:{priority?:'high'|'low'; expectedBytes?:number; onProgress?:(loaded:number,total:number)=>void}) {
+        if(opts?.priority!=='low')highPriorityNames.add(name)
         if(loaded.has(name))return Promise.resolve(loaded.get(name))
         if(pending.has(name))return pending.get(name)!
         failed.delete(name)
+        if(name==='apollo')prefetchApolloArrival(base)
         const url=file(base,'models/hall/'+name+'.glb'+(name==='apollo'?'?v=golden-dragon-2':''))
         const job=fetchCachedBuffer(url, opts)
             .then(buf=>loader.parseAsync(buf,''))
             .then(async ({scene:model}:any)=>{
                 const root=install(name,model)
-                // Compile shaders asynchronously off the main thread before adding to the active scene.
+                // Precompile off-screen low-priority background models so walking never hitches;
+                // high-priority boot/jump models (including upgraded in-flight loads) mount immediately!
                 const precompile=scene.userData?.precompile
-                if(typeof precompile==='function') await precompile(root)
+                if(!highPriorityNames.has(name) && typeof precompile==='function') await precompile(root)
                 scene.add(root)
-                needShadow()
+                if(name==='freedom')(needShadow as any)(true)
+                else {
+                    needSpotShadow?.()
+                    needShadow()
+                }
                 loaded.set(name,root)
                 return root
             }).catch((error:unknown)=>{

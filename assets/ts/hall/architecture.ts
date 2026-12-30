@@ -39,7 +39,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         }
         return sections.get(id)!
     }
-    const pinnedScopes=new Set(['shell','anime12','tower-1','tower1','lift'])
+    const pinnedScopes=new Set(['shell','anime12','tower-1','tower1','lift','archiveDesk'])
     let scopeId='hull'
     function zoneFor(x:number,z:number):string{
         if(x<-29.05 && x>-41.9 && z>2.05 && z<16.95)return 'anime12'
@@ -884,7 +884,9 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     // ORBITAL ARCHIVE STATION ("作品档案") — x ∈ [-3.15, 3.15], z ∈ [12.55, 13.85]
     // Sculpted beveled reception console, 3 aerospace touch terminals, turned brass reading lamp,
     // hardcover archival volumes, and recessed tri-bay matte gallery alcove wall (zero specular glare).
+    // Pinned to 'archiveDesk' so it stays hidden behind the fixed opening camera (zero Frame-1 shader/shadow tax!).
     // =========================================================================
+    scopeId='archiveDesk'
     const {x:ax,z:az}=library
     const deskZ=az-.28 // z = 13.24, stays inside service [0, 13.52, 6.3, 1.45] & clears environment rug (z <= 12.15)
     // 1) Multi-step 45-deg beveled titanium + champagne gold + oiled walnut archive desk
@@ -905,7 +907,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         // Beveled gunmetal wedge stand + beveled screen bezel
         beveledSlab(w+.14,h+.12,.07,.04,.018,frame,tx,1.29,tz,yaw,tilt,false)
         box(tx,1.16,tz+.06,w*.56,.11,.14,beam,yaw)
-        const scrMap=canvasMap(T,512,320,c=>{
+        const scrMap=lazyCanvasMap('archiveDesk',512,320,c=>{
             const bg=c.createLinearGradient(0,0,0,320)
             bg.addColorStop(0,'#131c28');bg.addColorStop(1,'#0d141e')
             c.fillStyle=bg;c.fillRect(0,0,512,320)
@@ -1012,7 +1014,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
     museumPlaque('BEITIAN  ·  ARCHIVE  ·  '+String(posts.length).padStart(2,'0')+' ARTICLES','作品档案',ax,4.12,13.42,3.45,.88,Math.PI)
 
     // Center bay: 14-Halls Orbital Star-Chart Index Wall Plate (low-glare toneMapped:true)
-    const matrixMap=canvasMap(T,1024,640,c=>{
+    const matrixMap=lazyCanvasMap('archiveDesk',1024,640,c=>{
         const bg=c.createLinearGradient(0,0,0,640)
         bg.addColorStop(0,'#1b2330');bg.addColorStop(1,'#141b25')
         c.fillStyle=bg;c.fillRect(0,0,1024,640)
@@ -1064,6 +1066,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
             }
         }
     }
+    scopeId='hull'
     // Sculpted beveled aerospace titanium + champagne gold + walnut low piers (matching plan.ts cargo footprints).
     for(const [x,z,w,d] of cargo){
         beveledColumn(w*.94,d*.94,.54,.2,.032,pilaster,x,.27,z,true)
@@ -1284,19 +1287,24 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         {kind:'portrait', slotIndex:8,x:-29.54,y:3.12,z:4.75,maxW:1.60,maxH:2.28,yaw:-half},
         {kind:'portrait', slotIndex:9,x:-29.54,y:3.12,z:14.15,maxW:1.60,maxH:2.28,yaw:-half}
     ]
-    const animeTexLoader=new T.TextureLoader()
     const animeTexCache=new Map<string,any>()
-    function loadAnimeTex(rel:string){
+    function loadAnimeTex(rel:string, highPriority=false){
         let tex=animeTexCache.get(rel)
         if(!tex){
-            tex=animeTexLoader.load(file(base,rel),undefined,undefined,()=>{
+            const img=new Image()
+            img.decoding='async'
+            if(highPriority)(img as any).fetchPriority='high'
+            tex=new T.Texture(img)
+            tex.colorSpace=T.SRGBColorSpace
+            tex.anisotropy=12
+            img.onload=()=>{ tex.needsUpdate=true }
+            img.onerror=()=>{
                 if(animeTexCache.get(rel)===tex){
                     animeTexCache.delete(rel)
                     tex.dispose()
                 }
-            })
-            tex.colorSpace=T.SRGBColorSpace
-            tex.anisotropy=12
+            }
+            img.src=file(base,rel)
             animeTexCache.set(rel,tex)
         }
         return tex
@@ -1362,19 +1370,20 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         const set=animePhotoSets[animeSetIdx]
         galleryAccentGlow.color.set(set.accent)
         if((galleryAccentGlow as any).emissive)(galleryAccentGlow as any).emissive.set(set.accent)
-        for(const slot of animeSlots){
+        animeSlots.forEach((slot,idx)=>{
             const list=slot.kind==='landscape'?set.landscapes:set.portraits
             const item=list[slot.slotIndex%list.length]
-            if(!item||!slot.mesh)continue
+            if(!item||!slot.mesh)return
             const ratio=item.ratio||1
             const fitW=Math.min(slot.maxW,slot.maxH*ratio)
             const fitH=Math.min(slot.maxH,slot.maxW/ratio)
             slot.mesh.scale.set(fitW,fitH,1)
             slot.mesh.visible=true
             const hadMap=!!slot.mesh.material.map
-            slot.mesh.material.map=loadAnimeTex(item.file)
+            // Prioritize the 6 immediate arrival-view frames (North main wall + West hero landscape) ahead of side/back niches.
+            slot.mesh.material.map=loadAnimeTex(item.file, idx<6)
             if(!hadMap)slot.mesh.material.needsUpdate=true
-        }
+        })
         return {index:animeSetIdx,total:animePhotoSets.length,name:set.name,accent:set.accent}
     }
     // Defer downloading the 12 Hall 12 anime gallery artworks until the visitor approaches West Wing or enters Hall 12.
@@ -2013,6 +2022,7 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
 
         if(inSealedPhoto){
             setSecVisible('central',false)
+            setSecVisible('archiveDesk',false)
             setSecVisible('northSides',false)
             setSecVisible('southBays',false)
             setSecVisible('wingSE',false)
@@ -2025,6 +2035,11 @@ export function stationInterior(T:any, scene:any, rooms:Room[], posts:Post[], ba
         }
 
         setSecVisible('central',true)
+        setSecVisible('archiveDesk',!opening)
+        if(!opening && !warmedSections.has('archiveDesk')){
+            warmedSections.add('archiveDesk')
+            warmupZone('archiveDesk')
+        }
         setSecVisible('shell',true)
         setSecVisible('northSides',true)
 

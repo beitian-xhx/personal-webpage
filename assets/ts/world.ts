@@ -787,10 +787,43 @@ async function start(){
     function fade(){
         if(!reduced)el('cut').animate([{opacity:.84},{opacity:0}],{duration:370,easing:'ease-out'})
     }
+    // Background preloader pause gate: yields 100% of HTTP/2 bandwidth and main-thread decode
+    // whenever the visitor jumps to a hall or actively requests an exhibit.
+    let highPriorityCount=0
+    let preloadHoldUntil=0
+    function holdBackgroundPreload(ms=2800){
+        preloadHoldUntil=Math.max(preloadHoldUntil,performance.now()+ms)
+    }
+    function trackHighPriority<X>(p:Promise<X>|undefined):Promise<X|undefined>{
+        if(!p)return Promise.resolve(undefined)
+        highPriorityCount++
+        return p.finally(()=>{ highPriorityCount=Math.max(0,highPriorityCount-1) })
+    }
+    function waitPreloadIdle(signal:AbortSignal){
+        return new Promise<void>(resolve=>{
+            if(signal.aborted){resolve();return}
+            let tid=0
+            const done=()=>{
+                clearTimeout(tid)
+                signal.removeEventListener('abort',done)
+                resolve()
+            }
+            const check=()=>{
+                if(signal.aborted){done();return}
+                const waitMs=preloadHoldUntil-performance.now()
+                if(highPriorityCount===0 && waitMs<=0){done();return}
+                tid=window.setTimeout(check,Math.max(180,Math.min(600,waitMs>0?waitMs:220)))
+            }
+            signal.addEventListener('abort',done,{once:true})
+            check()
+        })
+    }
+
     function jump(id:string) {
         if(menu.open)menu.close()
         setMode('walk')
         track('')
+        holdBackgroundPreload(3000)
         elevator.reset();kit.car.position.y=0
         const s=stations[id]
         if(id==='lift'||id==='library'){
@@ -801,9 +834,9 @@ async function start(){
             if(id==='photo')archMats.initGalleryTextures?.()
             kit.warmupZone?.(id)
             collection.ensureProcedural?.(id)
-            void collection.ensureProp?.(id,'high')
+            void trackHighPriority(collection.ensureProp?.(id,'high'))
             const name=byId[id].model
-            if(name)void collection.ensure(name,{priority:'high',expectedBytes:modelBytes[name]})
+            if(name)void trackHighPriority(collection.ensure(name,{priority:'high',expectedBytes:modelBytes[name]}))
         }else Object.assign(player,lobby)
         locationId='';near='';foot=gait=sway=elevation=verticalSpeed=0
         snapFocus=true
@@ -826,10 +859,11 @@ async function start(){
         }
         if(mode==='inspect')leaveInspect()
         menu.close()
+        holdBackgroundPreload(2400)
         kit.warmupZone?.(id)
-        void collection.ensureProp?.(id,'high')
+        void trackHighPriority(collection.ensureProp?.(id,'high'))
         const destModel=byId[id]?.model
-        if(destModel)void collection.ensure(destModel,{priority:'high',expectedBytes:modelBytes[destModel]})
+        if(destModel)void trackHighPriority(collection.ensure(destModel,{priority:'high',expectedBytes:modelBytes[destModel]}))
         track(id)
         updateHUD()
     }
@@ -938,9 +972,12 @@ async function start(){
             kit.warmupZone?.(current)
             if(current==='photo')archMats.initGalleryTextures?.()
             collection.ensureProcedural?.(current)
-            void collection.ensureProp?.(current,'high')
+            if(current){
+                holdBackgroundPreload(1800)
+                void trackHighPriority(collection.ensureProp?.(current,'high'))
+            }
             const model=r?.model
-            if(model&&!collection.failed.has(model))void collection.ensure(model,{priority:'high',expectedBytes:modelBytes[model]})
+            if(model&&!collection.failed.has(model))void trackHighPriority(collection.ensure(model,{priority:'high',expectedBytes:modelBytes[model]}))
         }
         // Anticipatory proximity warm-up so adjacent wings/models are ready before the visitor crosses doorways.
         if(player.x<-14 && player.z>-2){
@@ -1208,6 +1245,7 @@ async function start(){
             enter.disabled=false
             enter.querySelector('span')!.textContent='开始游览'
             setBoot(100,'展馆已就绪',{done:true,failed:false})
+            resolveFirstPaint()
         }
         rafId=requestAnimationFrame(frame)
     }
@@ -1268,10 +1306,22 @@ async function start(){
             rid=requestAnimationFrame(step)
         })
     }
-    // Start rendering immediately so the orbital sky and hall architecture preview while GLBs stream.
+    let resolveFirstPaint=()=>{};
+    const firstPaintDone=new Promise<void>(resolve=>{resolveFirstPaint=resolve})
+    let loopStarted=false
+    const ensureLoopStarted=()=>{
+        if(loopStarted||pageAbort.signal.aborted)return
+        loopStarted=true
+        last=performance.now()
+        rafId=requestAnimationFrame(frame)
+    }
+
+    // Start loading freedom.glb BEFORE firing Frame 1 so cached/fast visits mount Freedom in Frame 1
+    // (zero wasted empty-hall render and zero double 4096x4096 sun shadow bake!).
     setBoot(56,'正在载入主展品 · 自由高达…',{done:false,failed:false})
-    rafId=requestAnimationFrame(frame)
     let earlyUnlockTimer=0
+    let previewTimer=window.setTimeout(ensureLoopStarted,220)
+    let shadowFallbackTimer=window.setTimeout(()=>view.armShadows?.(),1500)
     async function loadMain(){
         if(mainLoading)return
         mainLoading=true
@@ -1298,8 +1348,12 @@ async function start(){
             }
         })
         clearTimeout(earlyUnlockTimer)
+        clearTimeout(previewTimer)
+        clearTimeout(shadowFallbackTimer)
         mainLoading=false
         if(bootRetry)bootRetry.disabled=false
+        view.armShadows?.()
+        ensureLoopStarted()
         if(root&&collection.loaded.has('freedom')){
             setBoot(96,'正在渲染首帧…',{failed:false})
             if(mode!=='start'){
@@ -1307,51 +1361,77 @@ async function start(){
                 enter.disabled=false
                 enter.querySelector('span')!.textContent='开始游览'
                 setBoot(100,'展馆已就绪',{done:true,failed:false})
+                resolveFirstPaint()
             }
         }else{
             setBoot(58,'主展品载入失败，可重试或直接入馆',{done:false,failed:true})
             enter.disabled=false
             enter.querySelector('span')!.textContent='进入展馆'
+            resolveFirstPaint()
         }
     }
     if(bootRetry)bootRetry.onclick=()=>{void loadMain()}
     // Prioritize the deep-linked exhibit if any, otherwise load freedom.glb alone first.
     if(initialModel&&initialModel!=='freedom'){
-        await collection.ensure(initialModel,{priority:'high',expectedBytes:modelBytes[initialModel]})
+        ensureLoopStarted()
+        view.armShadows?.()
+        await trackHighPriority(collection.ensure(initialModel,{priority:'high',expectedBytes:modelBytes[initialModel]}))
         await waitFrames(3,120,pageAbort.signal)
     }
     await loadMain()
-    // Warm up visible atrium wall posters and deferred secondary PBR textures right after hero model settles.
+    // Strictly wait until Frame 1 with Freedom Gundam has actually painted and unlocked #enter
+    // before requesting off-screen PBR textures (concrete/walnut/ship-blueprint) or background exhibits!
+    await firstPaintDone
+    await waitFrames(3,140,pageAbort.signal)
+    if(pageAbort.signal.aborted)return
     kit.warmupZone?.('freedom')
     archMats.loadDeferredTextures?.()
     if(!isConstrainedNetwork()){
-        // Stagger lightweight models first (ship, whale), then procedural bays & props, then apollo.
-        await waitFrames(6,420,pageAbort.signal)
-        collection.ensureProcedural?.('arms')
-        await waitFrames(3,120,pageAbort.signal)
-        collection.ensureProcedural?.('mimir')
-        await waitFrames(3,120,pageAbort.signal)
+        // Idle background preloader: yields immediately whenever the visitor jumps to or loads any exhibit.
+        // Prioritize adjacent high-traffic exhibits (Apollo IE + Hall 12 prop) ahead of far corner wings.
+        await waitPreloadIdle(pageAbort.signal)
+        await waitFrames(5,320,pageAbort.signal)
+        if(!pageAbort.signal.aborted && !collection.loaded.has('apollo') && !collection.failed.has('apollo')){
+            await waitPreloadIdle(pageAbort.signal)
+            await collection.ensure('apollo',{priority:'low',expectedBytes:modelBytes.apollo})
+            await waitFrames(4,200,pageAbort.signal)
+        }
+        if(!pageAbort.signal.aborted){
+            await waitPreloadIdle(pageAbort.signal)
+            await collection.ensureProp?.('photo','low')
+            await waitFrames(4,160,pageAbort.signal)
+        }
         for(const key of ['ship','whale']){
             if(pageAbort.signal.aborted)break
             if(collection.loaded.has(key)||collection.failed.has(key))continue
+            await waitPreloadIdle(pageAbort.signal)
             await collection.ensure(key,{priority:'low',expectedBytes:modelBytes[key]})
-            await waitFrames(5,220,pageAbort.signal)
+            await waitFrames(4,200,pageAbort.signal)
+        }
+        if(!pageAbort.signal.aborted){
+            await waitPreloadIdle(pageAbort.signal)
+            collection.ensureProcedural?.('arms')
+            await waitFrames(3,120,pageAbort.signal)
+        }
+        if(!pageAbort.signal.aborted){
+            await waitPreloadIdle(pageAbort.signal)
+            collection.ensureProcedural?.('mimir')
+            await waitFrames(3,120,pageAbort.signal)
         }
         for(const z of ['mytime','arms','mimir']){
             if(pageAbort.signal.aborted)break
+            await waitPreloadIdle(pageAbort.signal)
             kit.warmupZone?.(z)
             await waitFrames(4,160,pageAbort.signal)
         }
         while(!pageAbort.signal.aborted){
+            await waitPreloadIdle(pageAbort.signal)
             const more=await collection.preloadNextProp?.()
             if(!more)break
             await waitFrames(5,200,pageAbort.signal)
         }
-        if(!pageAbort.signal.aborted && !collection.loaded.has('apollo') && !collection.failed.has('apollo')){
-            await collection.ensure('apollo',{priority:'low',expectedBytes:modelBytes.apollo})
-            await waitFrames(5,240,pageAbort.signal)
-        }
         if(!pageAbort.signal.aborted){
+            await waitPreloadIdle(pageAbort.signal)
             archMats.initGalleryTextures?.()
             kit.warmupZone?.('photo')
         }
